@@ -1,3 +1,25 @@
 <resources>
-    <string name="app_name">mto-mobile</string>
+    <string name="app_name">MTO</string>
+    <string name="login_title">MTO field work</string>
+    <string name="login_subtitle">Maintenance and production reports</string>
+    <string name="login_sign_in">Sign in</string>
+    <string name="login_needs_coverage">The first sign-in needs coverage. After that the app opens without it.</string>
+    <string name="login_session_expired">Your session has expired. Sign in again.</string>
+    <string name="login_unreachable">The server could not be reached. Check the connection and try again.</string>
+    <string name="login_failed">Sign-in could not be completed (%1$s).</string>
+    <string name="login_no_browser">There is no browser on this device to sign in with.</string>
+    <string name="home_title">Home</string>
+    <string name="home_signed_in_as">Signed in as %1$s</string>
+    <string name="home_online">With coverage</string>
+    <string name="home_offline">No coverage: working with what is on the device</string>
+    <string name="home_modules">What you can do</string>
+    <string name="home_module_production">Production: daily reports</string>
+    <string name="home_module_maintenance">Maintenance: shifts and tasks</string>
+    <string name="home_module_none">Your user has no permission for production or maintenance. Ask whoever manages the users.</string>
+    <string name="home_can_read">read</string>
+    <string name="home_can_write">write</string>
+    <string name="home_can_supervise">supervise</string>
+    <string name="home_coming_soon">Available in the next version</string>
+    <string name="home_sign_out">Sign out</string>
+    <string name="loading">Loading…</string>
 </resources>

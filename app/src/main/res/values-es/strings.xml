@@ -1,0 +1,25 @@
+<resources>
+    <string name="app_name">MTO</string>
+    <string name="login_title">MTO trabajo en campo</string>
+    <string name="login_subtitle">Partes de mantenimiento y de producción</string>
+    <string name="login_sign_in">Entrar</string>
+    <string name="login_needs_coverage">La primera entrada necesita cobertura. Después la aplicación abre sin ella.</string>
+    <string name="login_session_expired">La sesión ha caducado. Vuelve a entrar.</string>
+    <string name="login_unreachable">No se ha podido contactar con el servidor. Comprueba la conexión y vuelve a intentarlo.</string>
+    <string name="login_failed">No se ha podido completar la entrada (%1$s).</string>
+    <string name="login_no_browser">No hay un navegador en este dispositivo con el que entrar.</string>
+    <string name="home_title">Inicio</string>
+    <string name="home_signed_in_as">Has entrado como %1$s</string>
+    <string name="home_online">Con cobertura</string>
+    <string name="home_offline">Sin cobertura: se trabaja con lo que hay en el dispositivo</string>
+    <string name="home_modules">Lo que puedes hacer</string>
+    <string name="home_module_production">Producción: partes diarios</string>
+    <string name="home_module_maintenance">Mantenimiento: turnos y tareas</string>
+    <string name="home_module_none">Tu usuario no tiene permiso de producción ni de mantenimiento. Pídeselo a quien administra los usuarios.</string>
+    <string name="home_can_read">leer</string>
+    <string name="home_can_write">escribir</string>
+    <string name="home_can_supervise">supervisar</string>
+    <string name="home_coming_soon">Disponible en la próxima versión</string>
+    <string name="home_sign_out">Salir</string>
+    <string name="loading">Cargando…</string>
+</resources>

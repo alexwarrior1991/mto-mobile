@@ -1,22 +1,38 @@
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
+    alias(libs.plugins.kotlin.serialization)
+    alias(libs.plugins.ksp)
+    alias(libs.plugins.hilt)
 }
 
+/**
+ * La configuración del entorno: `-Pmto.issuerUri=…` o `~/.gradle/gradle.properties`. Los valores por
+ * defecto son los de la plataforma local (mto-platform) vista desde el emulador, donde `10.0.2.2` es
+ * la máquina que lo ejecuta.
+ */
+fun environment(name: String, default: String): String = providers.gradleProperty(name).getOrElse(default)
+
+val redirectScheme = "com.alejandro.mtomobile"
+
 android {
-    namespace = "com.example.mto_mobile"
+    namespace = "com.alejandro.mtomobile"
     compileSdk {
-        version = release(37)
+        version = release(libs.versions.compileSdk.get().toInt())
     }
 
     defaultConfig {
-        applicationId = "com.example.mto_mobile"
-        minSdk = 24
-        targetSdk = 37
+        applicationId = "com.alejandro.mtomobile"
+        minSdk = libs.versions.minSdk.get().toInt()
+        targetSdk = libs.versions.targetSdk.get().toInt()
         versionCode = 1
-        versionName = "1.0"
+        versionName = "0.1.0"
 
-        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        buildConfigField("String", "ISSUER_URI", "\"${environment("mto.issuerUri", "http://auth.mto.local:8082/realms/mto")}\"")
+        buildConfigField("String", "API_BASE_URL", "\"${environment("mto.apiBaseUrl", "http://10.0.2.2:8090")}\"")
+        buildConfigField("String", "OIDC_CLIENT_ID", "\"${environment("mto.clientId", "mto-mobile")}\"")
+        buildConfigField("String", "REDIRECT_URI", "\"$redirectScheme:/oauth2redirect\"")
+        manifestPlaceholders["redirectScheme"] = redirectScheme
     }
 
     buildTypes {
@@ -33,23 +49,33 @@ android {
     }
     buildFeatures {
         compose = true
+        buildConfig = true
+    }
+    androidResources {
+        // Los idiomas de la aplicación: los que tienen su `values-xx`.
+        localeFilters += listOf("en", "es")
     }
 }
 
 dependencies {
-    implementation(platform(libs.androidx.compose.bom))
+    implementation(project(":core:common"))
+    implementation(project(":core:designsystem"))
+    implementation(project(":core:auth"))
+    implementation(project(":core:network"))
+
     implementation(libs.androidx.activity.compose)
-    implementation(libs.androidx.compose.material3)
-    implementation(libs.androidx.compose.ui)
-    implementation(libs.androidx.compose.ui.graphics)
-    implementation(libs.androidx.compose.ui.tooling.preview)
+    implementation(libs.androidx.browser)
     implementation(libs.androidx.core.ktx)
-    implementation(libs.androidx.lifecycle.runtime.ktx)
+    implementation(libs.androidx.lifecycle.runtime.compose)
+    implementation(libs.androidx.lifecycle.viewmodel.compose)
+    implementation(libs.androidx.navigation.compose)
+    implementation(libs.androidx.hilt.navigation.compose)
+    implementation(libs.kotlinx.coroutines.android)
+    implementation(libs.kotlinx.serialization.json)
+    implementation(libs.hilt.android)
+    ksp(libs.hilt.compiler)
+
     testImplementation(libs.junit)
-    androidTestImplementation(platform(libs.androidx.compose.bom))
-    androidTestImplementation(libs.androidx.compose.ui.test.junit4)
-    androidTestImplementation(libs.androidx.espresso.core)
-    androidTestImplementation(libs.androidx.junit)
-    debugImplementation(libs.androidx.compose.ui.test.manifest)
-    debugImplementation(libs.androidx.compose.ui.tooling)
+    testImplementation(libs.kotlinx.coroutines.test)
+    testImplementation(libs.turbine)
 }

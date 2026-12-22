@@ -24,4 +24,8 @@ dependencyResolutionManagement {
 
 rootProject.name = "mto-mobile"
 include(":app")
+include(":core:common")
+include(":core:designsystem")
+include(":core:auth")
+include(":core:network")
  

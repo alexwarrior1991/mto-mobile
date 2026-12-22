@@ -1,0 +1,76 @@
+# mto-mobile
+
+La aplicación Android del dominio `MTO` para quien trabaja en la obra y en la vía: los partes diarios de
+producción (`mto-production`) y, después, los turnos de mantenimiento (`mto-maintenance`) y el canal en
+vivo de la posesión nocturna (`mto-field`). **Funciona sin cobertura**: lo que se necesita se guarda en el
+dispositivo y lo que se escribe se sincroniza cuando vuelve la red.
+
+Es un cliente, como `mto-frontend` y `mto-backoffice`: sin lógica de negocio. Las reglas las deciden los
+servicios; aquí solo se evita ofrecer lo que va a fallar.
+
+## Estado
+
+| Fase | Contenido | Estado |
+|---|---|---|
+| 0 | Módulos, tema, entrada con Keycloak, sesión que aguanta sin cobertura, red con errores tipados, CI | hecha |
+| 1 | Producción en lectura: datos de referencia y mis partes, en el dispositivo (Room) | pendiente |
+| 2 | Producción en escritura: el parte entero sin cobertura, con su cola de sincronización | pendiente |
+| 3 | Encargado: aprobar y rechazar, avance de una vía | pendiente |
+| 4 | Mantenimiento: turno, tareas, checklist, defectos, material, inspecciones | pendiente |
+| 5 | `mto-field`: canal gRPC, desalojo con acuse, posición por kp | pendiente |
+| 6 | Distribución y avisos push | pendiente |
+
+## Stack
+
+Kotlin 2.3, Jetpack Compose con Material 3, una sola actividad, Navigation Compose con rutas tipadas,
+ViewModel con `StateFlow`, **corrutinas y Flow en todo lo asíncrono**, Hilt, OkHttp, kotlinx.serialization y
+DataStore. Android 8 (API 26) como mínimo. Castellano e inglés.
+
+## Probar en local
+
+1. Abre el proyecto en Android Studio y deja que sincronice Gradle.
+2. Levanta la plataforma: `cd ../mto-platform && docker compose --profile all up -d && ./keycloak/apply-partials.sh`.
+3. El dispositivo tiene que resolver `auth.mto.local` hacia tu máquina, porque los servicios solo aceptan
+   tokens con ese emisor y la entrada ocurre en el navegador del dispositivo:
+   - **Emulador**: arráncalo con el sistema escribible y añade la línea a su fichero de hosts.
+
+     ```bash
+     emulator -avd <nombre> -writable-system
+     ```
+
+     ```bash
+     adb root && adb remount && adb shell "echo '10.0.2.2 auth.mto.local' >> /system/etc/hosts"
+     ```
+
+   - **Dispositivo real**: que su DNS (el del router, por ejemplo) resuelva `auth.mto.local` a la IP de tu máquina.
+4. Pulsa Run. Usuarios de desarrollo: los de `mto-platform`, contraseña `local`.
+
+La configuración del entorno son propiedades de Gradle (en la línea de comandos o en `~/.gradle/gradle.properties`):
+
+| Propiedad | Por defecto | Qué es |
+|---|---|---|
+| `mto.issuerUri` | `http://auth.mto.local:8082/realms/mto` | El realm de Keycloak |
+| `mto.apiBaseUrl` | `http://10.0.2.2:8090` | `mto-gateway` (desde el emulador, `10.0.2.2` es tu máquina) |
+| `mto.clientId` | `mto-mobile` | El cliente OIDC del realm |
+
+HTTP sin cifrar solo se admite en la variante de depuración.
+
+## Comandos
+
+```bash
+./gradlew testDebugUnitTest
+```
+
+```bash
+./gradlew lintDebug
+```
+
+```bash
+./gradlew assembleDebug
+```
+
+El APK queda en `app/build/outputs/apk/debug/`.
+
+## Licencias
+
+JetBrains Mono va empaquetada bajo OFL-1.1 (`core/designsystem/JETBRAINS-MONO-OFL.txt`).

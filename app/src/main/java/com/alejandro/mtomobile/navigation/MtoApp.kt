@@ -1,0 +1,52 @@
+package com.alejandro.mtomobile.navigation
+
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Surface
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.navigation.compose.NavHost
+import androidx.navigation.compose.composable
+import androidx.navigation.compose.rememberNavController
+import com.alejandro.mtomobile.MainViewModel
+import com.alejandro.mtomobile.core.auth.SessionState
+import com.alejandro.mtomobile.ui.home.HomeScreen
+import com.alejandro.mtomobile.ui.login.LoginScreen
+import kotlinx.serialization.Serializable
+
+/** Las rutas, tipadas: un destino es un objeto serializable, no una cadena. Cada fase añade las suyas. */
+@Serializable
+data object HomeRoute
+
+/**
+ * La raíz. Nada se pinta sin persona dentro: la sesión decide entre la entrada y la aplicación, así que
+ * al caducar no queda ninguna pantalla detrás a la que volver.
+ */
+@Composable
+fun MtoApp(viewModel: MainViewModel) {
+    val session by viewModel.session.collectAsStateWithLifecycle()
+    val signIn by viewModel.signIn.collectAsStateWithLifecycle()
+
+    Surface(modifier = Modifier.fillMaxSize()) {
+        when (val state = session) {
+            SessionState.Loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
+            is SessionState.SignedOut -> LoginScreen(
+                state = signIn,
+                sessionExpired = state.expired,
+                onSignIn = viewModel::onSignInClicked,
+            )
+            is SessionState.SignedIn -> {
+                val navController = rememberNavController()
+                NavHost(navController = navController, startDestination = HomeRoute) {
+                    composable<HomeRoute> {
+                        HomeScreen(onSignOut = viewModel::onSignOutClicked)
+                    }
+                }
+            }
+        }
+    }
+}
