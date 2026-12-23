@@ -21,6 +21,8 @@ android {
     testOptions {
         unitTests.isIncludeAndroidResources = true
     }
+    // Los esquemas versionados son los recursos con los que el test de migraciones crea la base de cada versión.
+    sourceSets.getByName("test").assets.srcDir("$projectDir/schemas")
 }
 
 ksp {
@@ -41,4 +43,5 @@ dependencies {
     testImplementation(libs.turbine)
     testImplementation(libs.robolectric)
     testImplementation(libs.androidx.test.core)
+    testImplementation(libs.androidx.room.testing)
 }

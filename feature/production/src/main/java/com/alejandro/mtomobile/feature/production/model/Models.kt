@@ -54,7 +54,7 @@ data class ReportSummary(
     val rejected: Int = 0,
 )
 
-data class ReportPerson(val name: String, val role: PersonRole, val hours: BigDecimal?)
+data class ReportPerson(val name: String, val role: PersonRole, val hours: BigDecimal?, val id: String = "")
 
 data class ReportEntry(
     val id: String,
@@ -76,7 +76,18 @@ sealed interface EntryTarget {
     data object None : EntryTarget
 }
 
-data class ReportMaterial(val id: String, val label: String, val quantity: BigDecimal?, val unit: String?, val status: MaterialStatus, val error: String?)
+data class ReportMaterial(
+    val id: String,
+    val label: String,
+    val quantity: BigDecimal?,
+    val unit: String?,
+    val status: MaterialStatus,
+    val error: String?,
+    /** La línea solo existe en el dispositivo todavía. */
+    val pending: Boolean = false,
+    /** Seguro que no ha salido del almacén (pendiente o rechazada): se puede quitar de un borrador. */
+    val removable: Boolean = false,
+)
 
 data class ReportDetail(
     val summary: ReportSummary,
@@ -91,6 +102,7 @@ data class ReportDetail(
     val entries: List<ReportEntry>,
     val materials: List<ReportMaterial>,
     val executionPackageId: Long? = null,
+    val vehicleIds: List<String> = emptyList(),
     /** Un borrador que aún no se ha mandado enviar: se puede escribir en él. */
     val editable: Boolean = false,
     /** Se ha pedido enviarlo y el envío aún no ha llegado al servicio. */
@@ -100,7 +112,7 @@ data class ReportDetail(
 )
 
 /** Qué se intentó: lo que la pantalla sabe decir de una operación de la cola. */
-enum class ChangeKind { CREATE_REPORT, ADD_ENTRIES, SAVE_NOTES, DELETE_ENTRY, SUBMIT, UNKNOWN }
+enum class ChangeKind { CREATE_REPORT, ADD_ENTRIES, SAVE_NOTES, DELETE_ENTRY, SUBMIT, REPLACE_PEOPLE, REPLACE_VEHICLES, ADD_MATERIAL, DELETE_MATERIAL, UNKNOWN }
 
 /** Un cambio que el servicio rechazó: su código (`PRG-001`, `RPT-001`, `SCP-403`…) y lo que dijo. */
 data class SyncProblem(val operationId: Long, val kind: ChangeKind, val code: String?, val message: String?)
@@ -125,3 +137,8 @@ data class SyncStatus(
     val reports: Int = 0,
     val elements: Int = 0,
 )
+
+/** Una opción de un desplegable cualquiera: su id y cómo se dice. */
+data class Option(val id: String, val label: String)
+
+data class MaterialOption(val id: String, val label: String, val unit: String?)

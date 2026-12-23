@@ -4,6 +4,11 @@ import com.alejandro.mtomobile.core.auth.Session
 import com.alejandro.mtomobile.core.auth.SessionManager
 import com.alejandro.mtomobile.core.auth.SessionState
 import com.alejandro.mtomobile.core.database.OutboxDao
+import com.alejandro.mtomobile.core.database.StockDao
+import com.alejandro.mtomobile.feature.production.model.MaterialOption
+import com.alejandro.mtomobile.feature.production.model.Option
+import com.alejandro.mtomobile.feature.production.remote.AddMaterialBody
+import com.alejandro.mtomobile.feature.production.remote.PersonHoursBody
 import com.alejandro.mtomobile.core.database.PendingOperationEntity
 import com.alejandro.mtomobile.core.database.ReportOutboxCount
 import com.alejandro.mtomobile.feature.production.model.ActivityOption
@@ -51,6 +56,7 @@ fun interface PushRequester {
 }
 
 private const val SCOPE_WIRE_RUN = "WIRE_RUN"
+private const val MATERIAL_LIMIT = 30
 
 /**
  * Lo que las pantallas de producción leen. **Siempre de la base del dispositivo**, nunca de la red: con
@@ -67,6 +73,7 @@ class ProductionRepository @Inject constructor(
     private val outbox: ProductionOutbox,
     private val sessions: SessionManager,
     private val pushRequester: PushRequester,
+    private val stockDao: StockDao,
 ) {
     val reports: Flow<List<ReportSummary>> = combine(reportDao.reports(), outboxDao.countsByReport()) { rows, counts ->
         val byReport = counts.associateBy { it.reportId }
@@ -138,6 +145,37 @@ class ProductionRepository @Inject constructor(
             runs.filter { it.enabled && ProgressRules.appliesToWireRun(activity.wireSystems, it.system) }
                 .map { WireRunOption(it.id, it.code, it.startKp, it.endKp, it.lengthM) }
         }
+
+    /** Quien puede estar en un parte: todo el que figura en algún equipo de construcción activo. */
+    val personOptions: Flow<List<Option>> = referenceDao.teams().map { teams ->
+        teams.filter { it.active }.flatMap { listOfNotNull(it.leader) + it.crew }.distinctBy { it.personId }
+            .map { Option(it.personId, it.fullName ?: it.code ?: "#${it.personId.take(8)}") }.sortedBy { it.label }
+    }
+
+    /** La flota activa. */
+    val vehicleOptions: Flow<List<Option>> = referenceDao.activeVehicles().map { rows ->
+        rows.map { v -> Option(v.id, listOfNotNull(v.code, v.name?.takeIf { it != v.code }).joinToString(" · ")) }
+    }
+
+    /** Apuntar material pide poder escribir partes y tener el catálogo del almacén en el dispositivo (`stock-read`). */
+    val canAddMaterial: Flow<Boolean> = combine(canWrite, stockDao.materialCount()) { write, materials -> write && materials > 0 }
+
+    /** Los materiales cuyo código o nombre contiene el texto: pocos, se elige escribiendo. */
+    fun materialOptions(text: String): Flow<List<MaterialOption>> = stockDao.materials(text.trim(), MATERIAL_LIMIT).map { rows ->
+        rows.map { MaterialOption(it.id, "${it.code} · ${it.name}", it.unitOfMeasure) }
+    }
+
+    val warehouseOptions: Flow<List<Option>> = stockDao.warehouses().map { rows -> rows.map { Option(it.id, "${it.code} · ${it.name}") } }
+
+    suspend fun replacePeople(reportId: String, people: List<Pair<String, BigDecimal>>) =
+        outbox.replacePeople(reportId, people.map { PersonHoursBody(it.first, it.second) }).also { pushRequester.requestPush() }
+
+    suspend fun replaceVehicles(reportId: String, vehicleIds: List<String>) = outbox.replaceVehicles(reportId, vehicleIds).also { pushRequester.requestPush() }
+
+    suspend fun addMaterial(reportId: String, materialId: String, warehouseId: String, quantity: BigDecimal, notes: String?) =
+        outbox.addMaterial(reportId, AddMaterialBody(materialId, warehouseId, quantity, notes.clean())).also { pushRequester.requestPush() }
+
+    suspend fun removeMaterial(reportId: String, lineId: String) = outbox.removeMaterial(reportId, lineId).also { pushRequester.requestPush() }
 
     /*
      * Las escrituras: se guardan en el dispositivo (ProductionOutbox) y se pide que salgan. Devuelven en
@@ -221,6 +259,7 @@ internal fun ReportWithDetail.toDetail(
             ),
         ),
         executionPackageId = report.executionPackageId,
+        vehicleIds = vehicles.map { it.vehicleId },
         editable = report.status == ProductionOutbox.STATUS_DRAFT && !submitting,
         submitting = submitting && report.status == ProductionOutbox.STATUS_DRAFT,
         problems = operations.filter { it.state == PendingOperationEntity.STATE_REJECTED }.map {
@@ -232,7 +271,7 @@ internal fun ReportWithDetail.toDetail(
         rejectionReason = report.rejectionReason,
         detailLoaded = report.detailVersion != null,
         people = people.sortedWith(compareBy({ PersonRole.of(it.role).ordinal }, { it.fullName ?: it.code.orEmpty() })).map {
-            ReportPerson(name = it.fullName ?: it.code ?: "#${it.personId.take(8)}", role = PersonRole.of(it.role), hours = it.hours)
+            ReportPerson(name = it.fullName ?: it.code ?: "#${it.personId.take(8)}", role = PersonRole.of(it.role), hours = it.hours, id = it.personId)
         },
         vehicles = vehicles.sortedBy { it.code.orEmpty() }.map { v ->
             listOfNotNull(v.code, v.name?.takeIf { it != v.code }).joinToString(" · ").ifEmpty { "#${v.vehicleId.take(8)}" }
@@ -262,6 +301,8 @@ internal fun ReportWithDetail.toDetail(
                 unit = m.unitOfMeasure,
                 status = MaterialStatus.of(m.stockStatus),
                 error = m.stockError,
+                pending = m.pendingOperationId != null,
+                removable = m.stockStatus == "PENDING" || m.stockStatus == "REJECTED",
             )
         },
     )

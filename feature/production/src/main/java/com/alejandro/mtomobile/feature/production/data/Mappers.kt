@@ -18,6 +18,7 @@ import com.alejandro.mtomobile.feature.production.remote.ElementDto
 import com.alejandro.mtomobile.feature.production.remote.FleetVehicleDto
 import com.alejandro.mtomobile.feature.production.remote.ReportDto
 import com.alejandro.mtomobile.feature.production.remote.ReportEntryDto
+import com.alejandro.mtomobile.feature.production.remote.ReportMaterialDto
 import com.alejandro.mtomobile.feature.production.remote.ReportSummaryDto
 import com.alejandro.mtomobile.feature.production.remote.TeamDto
 import com.alejandro.mtomobile.feature.production.remote.TeamPersonDto
@@ -72,13 +73,7 @@ internal fun ReportDto.toEntities(localId: String = id) = ReportWithDetail(
     people = people.map { ReportPersonEntity(localId, it.personId, it.code, it.fullName, it.username, it.role, it.hours) },
     vehicles = vehicles.map { ReportVehicleEntity(localId, it.vehicleId, it.code, it.name) },
     entries = entries.mapIndexed { index, it -> it.toEntity(localId, index) },
-    materials = materials.mapIndexed { index, it ->
-        ReportMaterialEntity(
-            id = it.id, reportId = localId, position = index, materialId = it.materialId, materialCode = it.materialCode,
-            materialName = it.materialName, unitOfMeasure = it.unitOfMeasure, warehouseId = it.warehouseId,
-            quantity = it.quantity, notes = it.notes, stockStatus = it.stockStatus, stockError = it.stockError,
-        )
-    },
+    materials = materials.mapIndexed { index, it -> it.toEntity(localId, index) },
 )
 
 internal fun ReportEntryDto.toEntity(reportId: String, position: Int) = ReportEntryEntity(
@@ -87,4 +82,10 @@ internal fun ReportEntryDto.toEntity(reportId: String, position: Int) = ReportEn
     elementKp = element?.kp, wireRunId = wireRun?.id, wireRunCode = wireRun?.code,
     trackId = element?.trackId ?: wireRun?.trackId, quantity = quantity, fromKp = fromKp, toKp = toKp,
     notes = notes, warning = warning,
+)
+
+internal fun ReportMaterialDto.toEntity(reportId: String, position: Int) = ReportMaterialEntity(
+    id = id, reportId = reportId, position = position, materialId = materialId, materialCode = materialCode,
+    materialName = materialName, unitOfMeasure = unitOfMeasure, warehouseId = warehouseId,
+    quantity = quantity, notes = notes, stockStatus = stockStatus, stockError = stockError,
 )

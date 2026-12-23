@@ -1,6 +1,8 @@
 package com.alejandro.mtomobile.core.database
 
 import androidx.room.Room
+import androidx.room.testing.MigrationTestHelper
+import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.core.app.ApplicationProvider
 import app.cash.turbine.test
 import kotlinx.coroutines.Dispatchers
@@ -122,6 +124,44 @@ class DatabaseLayerTest {
         assertTrue(database.outboxDao().reportsWithPending().isEmpty())
         reports.deleteReport("r-1")
         assertEquals(0, database.outboxDao().count().first())
+    }
+
+    /**
+     * Desde la versión 2 hay trabajo sin sincronizar en el dispositivo: actualizar la aplicación no puede
+     * perderlo. Una base de la versión 2, con un parte creado aquí y su cola, se abre con la de ahora.
+     */
+    @Test
+    fun updatingTheApplicationKeepsWhatWasNotSyncedYet() = runTest {
+        val name = "migration-test.db"
+        val helper = MigrationTestHelper(InstrumentationRegistry.getInstrumentation(), MtoDatabase::class.java)
+        helper.createDatabase(name, 2).use { old ->
+            old.execSQL(
+                """INSERT INTO daily_report (id, serverId, code, reportDate, shift, status, teamId, entryCount, peopleCount, version)
+                   VALUES ('local-1', NULL, '', '2026-12-21', 'DAY', 'DRAFT', 't-1', 0, 0, 0)""",
+            )
+            old.execSQL(
+                """INSERT INTO report_material (id, reportId, position, materialId, quantity, stockStatus)
+                   VALUES ('m-1', 'local-1', 0, 'mat-1', '12.500000', 'PENDING')""",
+            )
+            old.execSQL(
+                """INSERT INTO pending_operation (reportId, kind, payload, idempotencyKey, state, createdAt)
+                   VALUES ('local-1', 'CREATE_REPORT', '{}', 'k-1', 'PENDING', 1)""",
+            )
+        }
+
+        val current = Room.databaseBuilder(ApplicationProvider.getApplicationContext<android.content.Context>(), MtoDatabase::class.java, name)
+            .allowMainThreadQueries().build()
+        try {
+            val report = current.reportDao().report("local-1").first()!!
+            assertNull(report.report.serverId)
+            assertEquals(BigDecimal("12.500000"), report.materials.single().quantity)
+            assertNull(report.materials.single().pendingOperationId)
+            assertEquals("k-1", current.outboxDao().operationsOfOnce("local-1").single().idempotencyKey)
+            // Lo nuevo de la versión 3 está: el catálogo del almacén, vacío hasta la siguiente sincronización.
+            assertEquals(0, current.stockDao().materialCount().first())
+        } finally {
+            current.close()
+        }
     }
 
     @Test

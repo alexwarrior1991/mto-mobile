@@ -227,3 +227,25 @@ data class AddEntriesBody(
     val fromKp: Decimal? = null,
     val toKp: Decimal? = null,
 )
+
+@Serializable
+data class PersonHoursBody(val personId: String, val hours: Decimal)
+
+/** Quién trabajó: la lista entera, nunca vacía. */
+@Serializable
+data class ReplacePeopleBody(val people: List<PersonHoursBody>)
+
+/** Los vehículos del parte: la lista entera, que puede ir vacía. */
+@Serializable
+data class ReplaceVehiclesBody(val vehicleIds: List<String>)
+
+@Serializable
+data class AddMaterialBody(val materialId: String, val warehouseId: String, val quantity: Decimal, val notes: String? = null)
+
+/* El catálogo de mto-stock: solo lo que hace falta para elegir. */
+
+@Serializable
+data class StockMaterialDto(val id: String, val code: String = "", val name: String = "", val unitOfMeasure: String? = null)
+
+@Serializable
+data class StockWarehouseDto(val id: String, val code: String = "", val name: String = "")

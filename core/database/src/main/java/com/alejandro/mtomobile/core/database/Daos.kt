@@ -7,6 +7,7 @@ import androidx.room.Relation
 import androidx.room.Transaction
 import androidx.room.Upsert
 import kotlinx.coroutines.flow.Flow
+import java.math.BigDecimal
 
 /*
  * Lecturas como Flow (la pantalla se repinta sola cuando la sincronización escribe) y escrituras `suspend`.
@@ -237,6 +238,35 @@ abstract class ReportDao {
     @Query("UPDATE daily_report SET serverId = :serverId, code = :code, version = :version WHERE id = :id")
     abstract suspend fun bindToServer(id: String, serverId: String, code: String, version: Long)
 
+    @Query("SELECT * FROM report_person WHERE reportId = :reportId")
+    abstract suspend fun peopleOnce(reportId: String): List<ReportPersonEntity>
+
+    @Query("SELECT * FROM report_material WHERE reportId = :reportId ORDER BY position")
+    abstract suspend fun materialsOnce(reportId: String): List<ReportMaterialEntity>
+
+    @Upsert abstract suspend fun upsertMaterials(rows: List<ReportMaterialEntity>)
+
+    @Query("DELETE FROM report_material WHERE id = :id") abstract suspend fun deleteMaterial(id: String)
+
+    @Query("DELETE FROM report_material WHERE pendingOperationId = :operationId") abstract suspend fun deleteMaterialsOf(operationId: Long)
+
+    /** Quién trabajó, la lista entera, con lo que la cabecera cuenta de ella. */
+    @Transaction
+    open suspend fun replacePeople(reportId: String, people: List<ReportPersonEntity>) {
+        deletePeople(reportId)
+        insertPeople(people)
+        updatePeopleTotals(reportId, people.size, people.mapNotNull { it.hours }.fold(BigDecimal.ZERO, BigDecimal::add))
+    }
+
+    @Transaction
+    open suspend fun replaceVehicles(reportId: String, vehicles: List<ReportVehicleEntity>) {
+        deleteVehicles(reportId)
+        insertVehicles(vehicles)
+    }
+
+    @Query("UPDATE daily_report SET peopleCount = :count, personHours = :hours WHERE id = :id")
+    protected abstract suspend fun updatePeopleTotals(id: String, count: Int, hours: BigDecimal)
+
     @Upsert abstract suspend fun upsertPeople(rows: List<ReportPersonEntity>)
 
     @Upsert abstract suspend fun upsertVehicles(rows: List<ReportVehicleEntity>)
@@ -325,4 +355,36 @@ interface OutboxDao {
 
     @Query("UPDATE pending_operation SET state = 'PENDING', errorCode = NULL, errorMessage = NULL WHERE id = :id")
     suspend fun markPending(id: Long)
+}
+
+
+/** El catálogo de mto-stock que hace falta para apuntar material sin cobertura. */
+@Dao
+abstract class StockDao {
+
+    /** Los materiales cuyo código o nombre contiene el texto, pocos: se elige escribiendo. */
+    @Query("SELECT * FROM stock_material WHERE code LIKE '%' || :text || '%' OR name LIKE '%' || :text || '%' ORDER BY code LIMIT :limit")
+    abstract fun materials(text: String, limit: Int): Flow<List<StockMaterialEntity>>
+
+    @Query("SELECT * FROM stock_material WHERE id = :id")
+    abstract suspend fun material(id: String): StockMaterialEntity?
+
+    @Query("SELECT * FROM stock_warehouse ORDER BY code")
+    abstract fun warehouses(): Flow<List<StockWarehouseEntity>>
+
+    @Query("SELECT COUNT(*) FROM stock_material")
+    abstract fun materialCount(): Flow<Int>
+
+    @Transaction
+    open suspend fun replace(materials: List<StockMaterialEntity>, warehouses: List<StockWarehouseEntity>) {
+        deleteMaterials()
+        deleteWarehouses()
+        materials.chunked(500).forEach { upsertMaterials(it) }
+        upsertWarehouses(warehouses)
+    }
+
+    @Upsert protected abstract suspend fun upsertMaterials(rows: List<StockMaterialEntity>)
+    @Upsert protected abstract suspend fun upsertWarehouses(rows: List<StockWarehouseEntity>)
+    @Query("DELETE FROM stock_material") protected abstract suspend fun deleteMaterials()
+    @Query("DELETE FROM stock_warehouse") protected abstract suspend fun deleteWarehouses()
 }

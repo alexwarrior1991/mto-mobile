@@ -105,4 +105,30 @@
         <item quantity="one">%1$d change refused by the service</item>
         <item quantity="other">%1$d changes refused by the service</item>
     </plurals>
+    <string name="production_edit_people">Change who worked</string>
+    <string name="production_edit_vehicles">Change vehicles</string>
+    <string name="production_add_material">Record material</string>
+    <string name="production_add_person">Add someone</string>
+    <string name="production_add">Add</string>
+    <string name="production_field_hours">Hours</string>
+    <string name="production_field_material">Material</string>
+    <string name="production_field_warehouse">Warehouse</string>
+    <string name="production_field_quantity">Quantity</string>
+    <string name="production_search_material">Search by code or name</string>
+    <string name="production_no_materials">No material with that text.</string>
+    <string name="production_no_vehicles">There are no vehicles on the device.</string>
+    <string name="production_material_leaves_on_submit">The material leaves the warehouse when the report is submitted.</string>
+    <string name="production_rule_no_people">At least one person works in a report.</string>
+    <string name="production_rule_unknown_person">That person is no longer in any active team.</string>
+    <string name="production_rule_too_many_vehicles">A report takes at most %1$d vehicles.</string>
+    <string name="production_rule_unknown_material">That material is no longer on the device. Refresh and try again.</string>
+    <string name="production_rule_not_removable">That material already left the warehouse, or may have: it is not removed.</string>
+    <string name="production_form_bad_hours">Hours of each person: from 0 to 24, with at most 2 decimals.</string>
+    <string name="production_form_no_material">Choose a material.</string>
+    <string name="production_form_no_warehouse">Choose a warehouse.</string>
+    <string name="production_form_bad_quantity">Quantity: a number greater than zero, with at most 6 decimals.</string>
+    <string name="production_change_people">change who worked</string>
+    <string name="production_change_vehicles">change the vehicles</string>
+    <string name="production_change_material">record material</string>
+    <string name="production_change_remove_material">remove a material</string>
 </resources>

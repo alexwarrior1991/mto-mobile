@@ -43,4 +43,14 @@ object ProgressRules {
         val plain = value.stripTrailingZeros()
         return maxOf(plain.scale(), 0) <= 3 && plain.precision() - plain.scale() <= 9
     }
+
+    /** Las horas de una persona en un parte: de 0 a 24, con dos decimales como mucho. */
+    fun validHours(value: BigDecimal): Boolean =
+        value.signum() >= 0 && value <= BigDecimal(24) && maxOf(value.stripTrailingZeros().scale(), 0) <= 2
+
+    /** Una cantidad de almacén, `numeric(19,6)`: mayor que cero, 13 enteros y 6 decimales. */
+    fun validQuantity(value: BigDecimal): Boolean {
+        val plain = value.stripTrailingZeros()
+        return value.signum() > 0 && maxOf(plain.scale(), 0) <= 6 && plain.precision() - plain.scale() <= 13
+    }
 }

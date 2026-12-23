@@ -105,7 +105,8 @@ añade su `:feature:<módulo>`.
   también. Una sesión caducada no borra nada: la persona no ha salido.
 - **Un cambio de esquema es una versión nueva de la base con su migración**, y su JSON en `schemas/`. La 1 solo
   guardaba copias del servicio y se tira al pasar a la 2 (`fallbackToDestructiveMigrationFrom(1)`); desde la 2 hay
-  trabajo sin sincronizar, y una migración destructiva lo perdería.
+  trabajo sin sincronizar, y una migración destructiva lo perdería: la 3 es una `AutoMigration` (solo añade), y
+  `DatabaseLayerTest` abre con la versión de ahora una base de la 2 con un parte local y su cola.
 - **Lo que se escribe se guarda primero en el dispositivo y después sale** (`ProductionOutbox`). Cada acción cambia
   lo que se ve y apunta una operación en `pending_operation`, las dos cosas en una transacción de Room: la pantalla
   responde igual con cobertura que sin ella, y nada se pierde si la aplicación se cierra.
@@ -121,6 +122,11 @@ añade su `:feature:<módulo>`.
     envía, y uno que el servicio no dejó crear no manda nada más.
   - **«Ya está hecho» no es un rechazo**: quitar una línea que no existe (404), o enviar un parte que ya no es un
     borrador (409, comprobado leyéndolo), es la respuesta perdida de un intento anterior.
+  - **Una lista entera sustituye a la anterior** (quién trabajó, los vehículos: un `PUT` que se puede repetir, sin
+    clave): si hay una de la misma clase esperando, viaja solo la última (`coalesce`).
+  - **El material se apunta con el catálogo de `mto-stock` que hay en el dispositivo** (`stock_material`,
+    `stock_warehouse`, que la sincronización trae solo con `stock-read`; sin él no se ofrece). Sale del almacén al
+    enviar el parte, en el servicio. Solo se quita una línea que seguro no salió (pendiente o rechazada).
   - **Lo que nunca salió se deshace sin viajar**: quitar una línea pendiente la saca de su operación, y las notas de
     un parte aún sin crear nacen con él. Pero **una operación en el aire no se toca** (`inFlight`, que se fija y se
     lee dentro de una transacción de escritura): quien la quiere cambiar apunta otra, o se le dice que espere.

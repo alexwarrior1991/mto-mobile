@@ -107,4 +107,30 @@
         <item quantity="many">%1$d cambios rechazados por el servicio</item>
         <item quantity="other">%1$d cambios rechazados por el servicio</item>
     </plurals>
+    <string name="production_edit_people">Cambiar quién trabajó</string>
+    <string name="production_edit_vehicles">Cambiar vehículos</string>
+    <string name="production_add_material">Apuntar material</string>
+    <string name="production_add_person">Añadir a alguien</string>
+    <string name="production_add">Añadir</string>
+    <string name="production_field_hours">Horas</string>
+    <string name="production_field_material">Material</string>
+    <string name="production_field_warehouse">Almacén</string>
+    <string name="production_field_quantity">Cantidad</string>
+    <string name="production_search_material">Buscar por código o nombre</string>
+    <string name="production_no_materials">Ningún material con ese texto.</string>
+    <string name="production_no_vehicles">No hay vehículos en el dispositivo.</string>
+    <string name="production_material_leaves_on_submit">El material sale del almacén cuando se envía el parte.</string>
+    <string name="production_rule_no_people">En un parte trabaja al menos una persona.</string>
+    <string name="production_rule_unknown_person">Esa persona ya no figura en ningún equipo activo.</string>
+    <string name="production_rule_too_many_vehicles">Un parte lleva %1$d vehículos como mucho.</string>
+    <string name="production_rule_unknown_material">Ese material ya no está en el dispositivo. Actualiza y vuelve a intentarlo.</string>
+    <string name="production_rule_not_removable">Ese material ya salió del almacén, o pudo salir: no se quita.</string>
+    <string name="production_form_bad_hours">Las horas de cada persona: de 0 a 24, con 2 decimales como mucho.</string>
+    <string name="production_form_no_material">Elige un material.</string>
+    <string name="production_form_no_warehouse">Elige un almacén.</string>
+    <string name="production_form_bad_quantity">La cantidad: un número mayor que cero, con 6 decimales como mucho.</string>
+    <string name="production_change_people">cambiar quién trabajó</string>
+    <string name="production_change_vehicles">cambiar los vehículos</string>
+    <string name="production_change_material">apuntar material</string>
+    <string name="production_change_remove_material">quitar un material</string>
 </resources>

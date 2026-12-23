@@ -8,7 +8,12 @@ import com.alejandro.mtomobile.core.database.ReportEntryEntity
 import com.alejandro.mtomobile.core.database.ReportPersonEntity
 import com.alejandro.mtomobile.core.database.ReportVehicleEntity
 import com.alejandro.mtomobile.core.network.ApiException
+import com.alejandro.mtomobile.core.database.ReportMaterialEntity
 import com.alejandro.mtomobile.feature.production.remote.AddEntriesBody
+import com.alejandro.mtomobile.feature.production.remote.AddMaterialBody
+import com.alejandro.mtomobile.feature.production.remote.PersonHoursBody
+import com.alejandro.mtomobile.feature.production.remote.ReplacePeopleBody
+import com.alejandro.mtomobile.feature.production.remote.ReplaceVehiclesBody
 import com.alejandro.mtomobile.feature.production.remote.CreateReportBody
 import com.alejandro.mtomobile.feature.production.remote.ProductionApi
 import kotlinx.coroutines.CancellationException
@@ -35,6 +40,10 @@ object OperationKind {
     const val SAVE_NOTES = "SAVE_NOTES"
     const val DELETE_ENTRY = "DELETE_ENTRY"
     const val SUBMIT = "SUBMIT"
+    const val REPLACE_PEOPLE = "REPLACE_PEOPLE"
+    const val REPLACE_VEHICLES = "REPLACE_VEHICLES"
+    const val ADD_MATERIAL = "ADD_MATERIAL"
+    const val DELETE_MATERIAL = "DELETE_MATERIAL"
 }
 
 @Serializable
@@ -45,7 +54,7 @@ internal data class DeleteEntryPayload(val entryId: String)
 
 /** Lo que el dispositivo sabe que el servicio va a rechazar, dicho antes de guardar nada. */
 class LocalRuleException(val rule: Rule) : Exception(rule.name) {
-    enum class Rule { DUPLICATE_REPORT, UNKNOWN_TEAM, NOT_EDITABLE, NOTHING_TO_RECORD, SYNCING }
+    enum class Rule { DUPLICATE_REPORT, UNKNOWN_TEAM, NOT_EDITABLE, NOTHING_TO_RECORD, SYNCING, NO_PEOPLE, UNKNOWN_PERSON, TOO_MANY_VEHICLES, UNKNOWN_MATERIAL, NOT_REMOVABLE }
 }
 
 /** Cómo acabó de mandarse la cola. */
@@ -201,6 +210,78 @@ class ProductionOutbox @Inject constructor(
         reports.recountEntries(reportId)
     }
 
+    /**
+     * Quién trabajó, la lista entera con sus horas. Solo entra quien figura en algún equipo activo (o ya
+     * estaba en el parte), como en el servicio. Varias ediciones seguidas son una operación: viaja la última.
+     */
+    suspend fun replacePeople(reportId: String, people: List<PersonHoursBody>) = database.withTransaction {
+        val report = editable(reportId)
+        if (people.isEmpty()) throw LocalRuleException(LocalRuleException.Rule.NO_PEOPLE)
+        val current = reports.peopleOnce(reportId).associateBy { it.personId }
+        val teams = reference.teamsOnce().filter { it.active }
+        val own = teams.firstOrNull { it.id == report.teamId }
+        val known = teams.flatMap { listOfNotNull(it.leader) + it.crew }.associateBy { it.personId }
+        val rows = people.distinctBy { it.personId }.map { wanted ->
+            current[wanted.personId]?.copy(hours = wanted.hours) ?: run {
+                val person = known[wanted.personId] ?: throw LocalRuleException(LocalRuleException.Rule.UNKNOWN_PERSON)
+                val role = when {
+                    own?.leader?.personId == person.personId -> "LEADER"
+                    own?.crew.orEmpty().any { it.personId == person.personId } -> "LINEMAN"
+                    else -> "REINFORCEMENT"
+                }
+                ReportPersonEntity(reportId, person.personId, person.code, person.fullName, person.username, role, wanted.hours)
+            }
+        }
+        reports.replacePeople(reportId, rows)
+        coalesce(reportId, OperationKind.REPLACE_PEOPLE, json.encodeToString(ReplacePeopleBody(rows.map { PersonHoursBody(it.personId, it.hours ?: BigDecimal.ZERO) })))
+    }
+
+    /** Los vehículos del parte, la lista entera (vacía si se quiere), de la flota activa o de los que ya llevaba. */
+    suspend fun replaceVehicles(reportId: String, vehicleIds: List<String>) = database.withTransaction {
+        editable(reportId)
+        val ids = vehicleIds.distinct()
+        if (ids.size > MAX_VEHICLES) throw LocalRuleException(LocalRuleException.Rule.TOO_MANY_VEHICLES)
+        val fleet = reference.vehiclesByIds(ids).associateBy { it.id }
+        reports.replaceVehicles(reportId, ids.map { ReportVehicleEntity(reportId, it, fleet[it]?.code, fleet[it]?.name) })
+        coalesce(reportId, OperationKind.REPLACE_VEHICLES, json.encodeToString(ReplaceVehiclesBody(ids)))
+    }
+
+    /** Material gastado: se apunta ya, y sale del almacén cuando el parte se envíe. */
+    suspend fun addMaterial(reportId: String, body: AddMaterialBody) = database.withTransaction {
+        editable(reportId)
+        val material = database.stockDao().material(body.materialId) ?: throw LocalRuleException(LocalRuleException.Rule.UNKNOWN_MATERIAL)
+        val operationId = enqueue(reportId, OperationKind.ADD_MATERIAL, json.encodeToString(body))
+        val position = (reports.materialsOnce(reportId).maxOfOrNull { it.position } ?: -1) + 1
+        reports.upsertMaterials(
+            listOf(
+                ReportMaterialEntity(
+                    id = UUID.randomUUID().toString(), reportId = reportId, position = position, materialId = material.id,
+                    materialCode = material.code, materialName = material.name, unitOfMeasure = material.unitOfMeasure,
+                    warehouseId = body.warehouseId, quantity = body.quantity, notes = body.notes, stockStatus = "PENDING",
+                    stockError = null, pendingOperationId = operationId,
+                ),
+            ),
+        )
+    }
+
+    /** Quita una línea de material que seguro no ha salido del almacén. Si aún no había salido del dispositivo, no viaja nada. */
+    suspend fun removeMaterial(reportId: String, lineId: String) = database.withTransaction {
+        editable(reportId)
+        val line = reports.materialsOnce(reportId).firstOrNull { it.id == lineId } ?: return@withTransaction
+        val operationId = line.pendingOperationId
+        if (operationId != null && operationId == inFlight) throw LocalRuleException(LocalRuleException.Rule.SYNCING)
+        // Lo que salió, o pudo salir (sin respuesta del almacén), no se quita: el servicio tampoco deja.
+        if (line.stockStatus != "PENDING" && line.stockStatus != "REJECTED") throw LocalRuleException(LocalRuleException.Rule.NOT_REMOVABLE)
+        reports.deleteMaterial(lineId)
+        if (operationId == null) enqueue(reportId, OperationKind.DELETE_MATERIAL, json.encodeToString(DeleteEntryPayload(lineId))) else outbox.delete(operationId)
+    }
+
+    /** Una lista entera sustituye a la anterior: si hay una de la misma clase esperando (y no en el aire), viaja solo la última. */
+    private suspend fun coalesce(reportId: String, kind: String, payload: String) {
+        val previous = outbox.operationsOfOnce(reportId).firstOrNull { it.kind == kind && it.state == PendingOperationEntity.STATE_PENDING && it.id != inFlight }
+        if (previous != null) outbox.update(previous.copy(payload = payload)) else enqueue(reportId, kind, payload)
+    }
+
     /** Envía el parte: desde aquí no se edita más. Viajará detrás de todo lo que tenga pendiente. */
     suspend fun submit(reportId: String) = database.withTransaction {
         editable(reportId)
@@ -215,6 +296,7 @@ class ProductionOutbox @Inject constructor(
             OperationKind.CREATE_REPORT -> reports.deleteReport(operation.reportId)
             else -> {
                 reports.deleteEntriesOf(operationId)
+                reports.deleteMaterialsOf(operationId)
                 outbox.delete(operationId)
                 reports.recountEntries(operation.reportId)
                 // Unas notas o una línea quitada que no llegaron a aplicarse: lo que se ve ya no es lo del servicio.
@@ -310,6 +392,19 @@ class ProductionOutbox @Inject constructor(
                 api.patchReport(current.id, patch.toString().toRequestBody(MERGE_PATCH))
             }
             OperationKind.DELETE_ENTRY -> api.deleteEntry(serverId(report), json.decodeFromString<DeleteEntryPayload>(operation.payload).entryId)
+            OperationKind.REPLACE_PEOPLE -> api.replacePeople(serverId(report), json.decodeFromString(operation.payload))
+            OperationKind.REPLACE_VEHICLES -> api.replaceVehicles(serverId(report), json.decodeFromString(operation.payload))
+            OperationKind.ADD_MATERIAL -> {
+                val line = api.addMaterial(serverId(report), operation.idempotencyKey, json.decodeFromString(operation.payload))
+                // La línea pintada de memoria pasa a ser la del servicio, con su id.
+                database.withTransaction {
+                    val position = reports.materialsOnce(report.id).firstOrNull { it.pendingOperationId == operation.id }?.position
+                        ?: ((reports.materialsOnce(report.id).maxOfOrNull { it.position } ?: -1) + 1)
+                    reports.deleteMaterialsOf(operation.id)
+                    reports.upsertMaterials(listOf(line.toEntity(report.id, position)))
+                }
+            }
+            OperationKind.DELETE_MATERIAL -> api.deleteMaterial(serverId(report), json.decodeFromString<DeleteEntryPayload>(operation.payload).entryId)
             OperationKind.SUBMIT -> api.submit(serverId(report))
             // Una operación de una versión posterior de la aplicación: no se sabe mandar, y no se inventa.
             else -> throw ApiException.Unanswered(null, null)
@@ -321,7 +416,7 @@ class ProductionOutbox @Inject constructor(
      * Quitar una línea que ya no existe, o enviar un parte que ya no es un borrador.
      */
     private suspend fun alreadyDone(operation: PendingOperationEntity, report: DailyReportEntity, e: ApiException): Boolean = when {
-        operation.kind == OperationKind.DELETE_ENTRY && e is ApiException.NotFound -> true
+        (operation.kind == OperationKind.DELETE_ENTRY || operation.kind == OperationKind.DELETE_MATERIAL) && e is ApiException.NotFound -> true
         operation.kind == OperationKind.SUBMIT && e is ApiException.Conflict ->
             try {
                 api.report(serverId(report)).status != STATUS_DRAFT
@@ -368,6 +463,7 @@ class ProductionOutbox @Inject constructor(
 
     companion object {
         const val STATUS_DRAFT = "DRAFT"
+        const val MAX_VEHICLES = 20
         private val DEFAULT_HOURS = BigDecimal("8")
         private val MERGE_PATCH = "application/merge-patch+json".toMediaType()
     }

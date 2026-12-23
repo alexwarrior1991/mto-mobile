@@ -63,7 +63,7 @@ class ReportsViewModel @Inject constructor(
 sealed interface ReportDetailUiState {
     data object Loading : ReportDetailUiState
     data object NotFound : ReportDetailUiState
-    data class Loaded(val report: ReportDetail, val canWrite: Boolean) : ReportDetailUiState
+    data class Loaded(val report: ReportDetail, val canWrite: Boolean, val canAddMaterial: Boolean = false) : ReportDetailUiState
 }
 
 @HiltViewModel
@@ -72,8 +72,8 @@ class ReportDetailViewModel @Inject constructor(private val repository: Producti
     /** El id llega con la ruta y sobrevive a que el sistema mate el proceso. */
     val reportId: String = checkNotNull(savedStateHandle[REPORT_ID])
 
-    val uiState: StateFlow<ReportDetailUiState> = combine(repository.report(reportId), repository.canWrite) { report, canWrite ->
-        if (report == null) ReportDetailUiState.NotFound else ReportDetailUiState.Loaded(report, canWrite)
+    val uiState: StateFlow<ReportDetailUiState> = combine(repository.report(reportId), repository.canWrite, repository.canAddMaterial) { report, canWrite, material ->
+        if (report == null) ReportDetailUiState.NotFound else ReportDetailUiState.Loaded(report, canWrite, material)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), ReportDetailUiState.Loading)
 
     /** Lo que el dispositivo no deja hacer, dicho una vez. */
@@ -83,6 +83,8 @@ class ReportDetailViewModel @Inject constructor(private val repository: Producti
     fun onSaveNotes(notes: String, incidents: String) = write { repository.saveNotes(reportId, notes, incidents) }
 
     fun onRemoveEntry(entryId: String) = write { repository.removeEntry(reportId, entryId) }
+
+    fun onRemoveMaterial(lineId: String) = write { repository.removeMaterial(reportId, lineId) }
 
     fun onSubmit() = write { repository.submit(reportId) }
 

@@ -1,6 +1,7 @@
 package com.alejandro.mtomobile.core.database
 
 import android.content.Context
+import androidx.room.AutoMigration
 import androidx.room.Database
 import androidx.room.Room
 import androidx.room.RoomDatabase
@@ -24,9 +25,11 @@ import javax.inject.Singleton
         FleetVehicleEntity::class, TrackEntity::class, ExecutionPackageEntity::class,
         DailyReportEntity::class, ReportPersonEntity::class, ReportVehicleEntity::class,
         ReportEntryEntity::class, ReportMaterialEntity::class, SyncStateEntity::class, DataOwnerEntity::class,
-        PendingOperationEntity::class,
+        PendingOperationEntity::class, StockMaterialEntity::class, StockWarehouseEntity::class,
     ],
-    version = 2,
+    version = 3,
+    // De la 2 a la 3 solo se añade (dos tablas y una columna): Room la escribe a partir de los dos esquemas.
+    autoMigrations = [AutoMigration(from = 2, to = 3)],
     exportSchema = true,
 )
 @TypeConverters(Converters::class)
@@ -35,6 +38,7 @@ abstract class MtoDatabase : RoomDatabase() {
     abstract fun reportDao(): ReportDao
     abstract fun syncStateDao(): SyncStateDao
     abstract fun outboxDao(): OutboxDao
+    abstract fun stockDao(): StockDao
 }
 
 /**
@@ -77,4 +81,5 @@ object DatabaseModule {
     @Provides fun reportDao(database: MtoDatabase): ReportDao = database.reportDao()
     @Provides fun syncStateDao(database: MtoDatabase): SyncStateDao = database.syncStateDao()
     @Provides fun outboxDao(database: MtoDatabase): OutboxDao = database.outboxDao()
+    @Provides fun stockDao(database: MtoDatabase): StockDao = database.stockDao()
 }

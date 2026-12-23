@@ -1,5 +1,18 @@
 package com.alejandro.mtomobile.feature.production
 
+import com.alejandro.mtomobile.feature.production.model.MaterialOption
+import com.alejandro.mtomobile.feature.production.model.Option
+import com.alejandro.mtomobile.feature.production.model.PersonRole
+import com.alejandro.mtomobile.feature.production.remote.AddMaterialBody
+import com.alejandro.mtomobile.feature.production.remote.ReplacePeopleBody
+import com.alejandro.mtomobile.feature.production.remote.ReplaceVehiclesBody
+import com.alejandro.mtomobile.feature.production.remote.StockApi
+import com.alejandro.mtomobile.feature.production.ui.AddMaterialUiState
+import com.alejandro.mtomobile.feature.production.ui.AddMaterialViewModel
+import com.alejandro.mtomobile.feature.production.ui.MaterialProblem
+import com.alejandro.mtomobile.feature.production.ui.PeopleProblem
+import com.alejandro.mtomobile.feature.production.ui.PersonRow
+import com.alejandro.mtomobile.feature.production.ui.ReportPeopleViewModel
 import com.alejandro.mtomobile.feature.production.data.LocalRuleException
 import com.alejandro.mtomobile.feature.production.data.ProductionOutbox
 import com.alejandro.mtomobile.feature.production.data.PushOutcome
@@ -507,12 +520,125 @@ class ProductionLayerTest {
         assertNull(ProgressRules.parseDecimal("1e3"))
     }
 
+    @Test
+    fun whoWorkedTheVehiclesAndTheMaterialAreWrittenWithoutCoverageToo() = runBlocking {
+        synchronizer(username = "ana.ruiz").sync()
+
+        // El catálogo del almacén se trajo entero, página a página y con su orden, para elegir sin cobertura.
+        assertEquals(listOf("0", "1"), gateway.requested("/api/stock/materials") { it.queryParameter("page")!! })
+        assertEquals(listOf("code,asc", "id,asc"), gateway.requests.first { it.encodedPath == "/api/stock/materials" }.queryParameterValues("sort"))
+        assertEquals(listOf("HC-107 · Hilo de contacto"), repository.materialOptions("hilo").first().map { it.label })
+        assertEquals(3, repository.materialOptions("").first().size)
+        assertEquals(listOf(Option("w-1", "ALM-1 · Almacen de obra")), repository.warehouseOptions.first())
+        assertTrue(repository.canAddMaterial.first())
+        // Quien puede entrar en un parte: todo el que figura en un equipo activo, también de otro equipo.
+        assertEquals(listOf("Ana Ruiz", "Luis Gil", "Otro"), repository.personOptions.first().map { it.label })
+        assertEquals(listOf(Option("v-1", "V-01 · Dresina")), repository.vehicleOptions.first())
+
+        gateway.down = true
+        val id = repository.createReport("t-1", 4, LocalDate.parse("2026-12-21"), WorkShift.DAY)
+        // Dos ediciones seguidas de la lista son una sola operación: viaja la última.
+        repository.replacePeople(id, listOf("p-1" to BigDecimal("8"), "p-2" to BigDecimal("4.5")))
+        repository.replacePeople(id, listOf("p-1" to BigDecimal("9.25"), "p-9" to BigDecimal("3")))
+        repository.replaceVehicles(id, emptyList())
+        repository.addMaterial(id, "mat-3", "w-1", BigDecimal("1234567890123.123456"), " Tendido ")
+        repository.addMaterial(id, "mat-1", "w-1", BigDecimal("2"), null)
+
+        val local = repository.report(id).first()!!
+        assertEquals(listOf("Ana Ruiz" to PersonRole.LEADER, "Otro" to PersonRole.REINFORCEMENT), local.people.map { it.name to it.role })
+        assertEquals(2, local.summary.peopleCount)
+        assertEquals(0, BigDecimal("12.25").compareTo(local.summary.personHours))
+        assertTrue(local.vehicles.isEmpty())
+        assertEquals(listOf("HC-107 · Hilo de contacto", "M-01 · Pendola"), local.materials.map { it.label })
+        assertTrue(local.materials.all { it.pending && it.removable && it.status == MaterialStatus.PENDING })
+        // Una línea de material que no ha salido del dispositivo se quita sin que viaje nada.
+        repository.removeMaterial(id, local.materials.last().id)
+        assertEquals(4, database.outboxDao().count().first())
+
+        gateway.down = false
+        gateway.loseAnswerOf = "/materials"
+        assertEquals(PushOutcome.OFFLINE, outbox.push())
+        assertEquals(PushOutcome.DONE, outbox.push())
+
+        val people = gateway.written("PUT", "/r-new/people").single()
+        assertTrue(people.body.contains("""{"personId":"p-1","hours":9.25},{"personId":"p-9","hours":3}"""))
+        assertNull(people.key)
+        assertEquals("""{"vehicleIds":[]}""", gateway.written("PUT", "/r-new/vehicles").single().body)
+        // El material viajó dos veces con la misma clave (su respuesta se perdió) y el servicio lo apuntó una; con todas sus cifras.
+        val materials = gateway.written("POST", "/r-new/materials")
+        assertEquals(2, materials.size)
+        assertEquals(1, materials.map { it.key }.distinct().size)
+        assertTrue(materials.first().body.contains(""""quantity":1234567890123.123456"""))
+        assertTrue(materials.first().body.contains(""""notes":"Tendido""""))
+        assertEquals(1, gateway.newMaterials.size)
+
+        // Ya con lo del servicio: la línea tiene su id, y quitarla ahora sí es un borrado allí.
+        val synced = repository.report(id).first()!!
+        assertEquals(listOf("mat-line-1"), synced.materials.map { it.id })
+        assertFalse(synced.materials.single().pending)
+        assertEquals(0, BigDecimal("1234567890123.123456").compareTo(synced.materials.single().quantity))
+        repository.removeMaterial(id, "mat-line-1")
+        assertEquals(PushOutcome.DONE, outbox.push())
+        assertEquals("/api/production/daily-reports/r-new/materials/mat-line-1", gateway.written("DELETE", "mat-line-1").single().path)
+        assertTrue(repository.report(id).first()!!.materials.isEmpty())
+
+        // Lo que el dispositivo sabe que no vale se dice antes de guardar; lo que rechaza el servicio queda con su motivo.
+        fun rule(block: suspend () -> Unit) = (runCatching { runBlocking { block() } }.exceptionOrNull() as LocalRuleException).rule
+        assertEquals(LocalRuleException.Rule.NO_PEOPLE, rule { repository.replacePeople(id, emptyList()) })
+        assertEquals(LocalRuleException.Rule.UNKNOWN_PERSON, rule { repository.replacePeople(id, listOf("nadie" to BigDecimal.ONE)) })
+        assertEquals(LocalRuleException.Rule.TOO_MANY_VEHICLES, rule { repository.replaceVehicles(id, (1..21).map { "v-$it" }) })
+        assertEquals(LocalRuleException.Rule.UNKNOWN_MATERIAL, rule { repository.addMaterial(id, "no-existe", "w-1", BigDecimal.ONE, null) })
+        // El material del parte r-1 fue rechazado por el almacén: se puede quitar. Uno que salió, no.
+        assertTrue(repository.report("r-1").first()!!.materials.single().removable)
+
+        gateway.refusePeople = true
+        repository.replacePeople(id, listOf("p-1" to BigDecimal("8")))
+        assertEquals(PushOutcome.DONE, outbox.push())
+        val problem = repository.report(id).first()!!.problems.single()
+        assertEquals(ChangeKind.REPLACE_PEOPLE, problem.kind)
+        assertEquals("VAL-001", problem.code)
+    }
+
+    @Test
+    fun withoutStockReadTheCatalogueIsNotAskedAndMaterialIsNotOffered() = runBlocking {
+        synchronizer(username = "ana.ruiz", stockRead = false).sync()
+
+        assertTrue(gateway.requested("/api/stock/materials") { "x" }.isEmpty())
+        assertFalse(repository.canAddMaterial.first())
+        assertTrue(repository.canWrite.first())
+    }
+
+    @Test
+    fun theFormsOfAReportSayWhatIsWrongBeforeSaving() {
+        fun people(vararg hours: String) = ReportPeopleViewModel.problemOf(hours.mapIndexed { i, h -> PersonRow("p-$i", "P$i", h) })
+        assertEquals(PeopleProblem.EMPTY, people())
+        assertNull(people("8", "0", "24", "7,5", "0.25"))
+        assertEquals(PeopleProblem.BAD_HOURS, people("8", "24.5"))
+        assertEquals(PeopleProblem.BAD_HOURS, people("-1"))
+        assertEquals(PeopleProblem.BAD_HOURS, people("1.234"))
+        assertEquals(PeopleProblem.BAD_HOURS, people(""))
+
+        val material = MaterialOption("mat-1", "M-01 · Pendola", "ud")
+        fun form(quantity: String, chosen: MaterialOption? = material, warehouse: String? = "w-1") =
+            AddMaterialViewModel.problemOf(AddMaterialUiState(material = chosen, warehouseId = warehouse, quantity = quantity))
+        assertEquals(MaterialProblem.NO_MATERIAL, form("1", chosen = null))
+        assertEquals(MaterialProblem.NO_WAREHOUSE, form("1", warehouse = null))
+        assertNull(form("1234567890123,123456"))
+        assertEquals(MaterialProblem.BAD_QUANTITY, form("0"))
+        assertEquals(MaterialProblem.BAD_QUANTITY, form("1.1234567"))
+        assertEquals(MaterialProblem.BAD_QUANTITY, form("12345678901234"))
+        assertEquals(MaterialProblem.BAD_QUANTITY, form(""))
+    }
+
     // ---- apoyo
 
-    private fun synchronizer(username: String, userId: String = "u-1", productionRead: Boolean = true, configRead: Boolean = true): ProductionSynchronizer {
+    private fun synchronizer(
+        username: String, userId: String = "u-1", productionRead: Boolean = true, configRead: Boolean = true, stockRead: Boolean = true,
+    ): ProductionSynchronizer {
         val roles = buildList {
             if (productionRead) add(""""mto-production-api":{"roles":["production-read","production-write"]}""")
             if (configRead) add(""""mto-configuration-api":{"roles":["config-read"]}""")
+            if (stockRead) add(""""mto-stock-api":{"roles":["stock-read"]}""")
         }.joinToString(",")
         val payload = """{"sub":"$userId","preferred_username":"$username","exp":${now.epochSecond + 3600},"resource_access":{$roles}}"""
         val encoder = Base64.getUrlEncoder().withoutPadding()
@@ -535,6 +661,8 @@ class ProductionLayerTest {
             clock = clock,
             outbox = outbox,
             outboxDao = database.outboxDao(),
+            stockApi = retrofit.create(StockApi::class.java),
+            stockDao = database.stockDao(),
         )
         repository = repository(synchronizer, sessions)
         return synchronizer
@@ -542,7 +670,7 @@ class ProductionLayerTest {
 
     private fun repository(synchronizer: ProductionSynchronizer, sessions: SessionManager) = ProductionRepository(
         database.referenceDao(), database.reportDao(), database.syncStateDao(), synchronizer, scope,
-        database.outboxDao(), outbox, sessions, PushRequester { pushRequests++ },
+        database.outboxDao(), outbox, sessions, PushRequester { pushRequests++ }, database.stockDao(),
     )
 
     /** El gateway simulado: las respuestas de mto-production y de mto-configuration, con claves de más para probar que se ignoran. */
@@ -569,6 +697,11 @@ class ProductionLayerTest {
         @Volatile var newNotes: String? = null
         @Volatile var newVersion = 0
         val newEntries = CopyOnWriteArrayList<String>()
+        val newMaterials = CopyOnWriteArrayList<String>()
+        @Volatile var newPeople = """[{"personId":"p-1","fullName":"Ana Ruiz","role":"LEADER","hours":8},{"personId":"p-2","fullName":"Luis Gil","role":"LINEMAN","hours":8}]"""
+        @Volatile var newVehicles = """[{"vehicleId":"v-1","code":"V-01","name":"Dresina"}]"""
+        /** El servicio rechaza la lista de personas con un 400. */
+        @Volatile var refusePeople = false
         private val wire = Json { ignoreUnknownKeys = true }
 
         fun written(method: String, suffix: String) = writes.filter { it.method == method && it.path.endsWith(suffix) }
@@ -576,8 +709,7 @@ class ProductionLayerTest {
         private fun newReport() = created?.let {
             """{"id":"r-new","code":"PR-000099","reportDate":"${it.reportDate}","shift":"${it.shift}","status":"$newStatus","teamId":"${it.teamId}","teamCode":"C1",
                 "teamName":"Catenaria 1","executionPackageId":${it.executionPackageId},"notes":${newNotes?.let { n -> "\"$n\"" }},"personHours":16,"version":$newVersion,
-                "entries":$newEntries,"people":[{"personId":"p-1","fullName":"Ana Ruiz","role":"LEADER","hours":8},{"personId":"p-2","fullName":"Luis Gil","role":"LINEMAN","hours":8}],
-                "vehicles":[{"vehicleId":"v-1","code":"V-01","name":"Dresina"}],"materials":[]}"""
+                "entries":$newEntries,"people":$newPeople,"vehicles":$newVehicles,"materials":$newMaterials}"""
         }
 
         private fun problem(status: Int, code: String, message: String) =
@@ -612,6 +744,33 @@ class ProductionLayerTest {
                     newEntries += made
                     newVersion++
                     made.toString()
+                }
+                request.method == "PUT" && path.endsWith("/people") -> {
+                    if (refusePeople) return problem(400, "VAL-001", "Person is of no active construction team")
+                    val wanted = wire.decodeFromString<ReplacePeopleBody>(body)
+                    newPeople = wanted.people.joinToString(",", "[", "]") { """{"personId":"${it.personId}","fullName":"Del servicio ${it.personId}","role":"LINEMAN","hours":${it.hours}}""" }
+                    newVersion++
+                    newReport()!!
+                }
+                request.method == "PUT" && path.endsWith("/vehicles") -> {
+                    val wanted = wire.decodeFromString<ReplaceVehiclesBody>(body)
+                    newVehicles = wanted.vehicleIds.joinToString(",", "[", "]") { """{"vehicleId":"$it","code":"V-01","name":"Dresina"}""" }
+                    newVersion++
+                    newReport()!!
+                }
+                request.method == "POST" && path.endsWith("/materials") -> {
+                    val wanted = wire.decodeFromString<AddMaterialBody>(body)
+                    val line = """{"id":"mat-line-${newMaterials.size + 1}","materialId":"${wanted.materialId}","materialCode":"M-01","materialName":"Pendola","unitOfMeasure":"ud",
+                        "warehouseId":"${wanted.warehouseId}","quantity":${wanted.quantity},"stockStatus":"PENDING","version":0}"""
+                    newMaterials += line
+                    newVersion++
+                    line
+                }
+                request.method == "DELETE" && path.contains("/materials/") -> {
+                    val id = path.substringAfterLast('/')
+                    if (!newMaterials.removeIf { it.contains("\"id\":\"$id\"") }) return problem(404, "MAT-404", "No existe la linea")
+                    newVersion++
+                    ""
                 }
                 request.method == "PATCH" -> {
                     if (refuseNotes) return problem(409, "CON-001", "Otra persona guardo antes")
@@ -706,6 +865,16 @@ class ProductionLayerTest {
                            "quantity":12.500000,"stockStatus":"REJECTED","stockErrorCode":"STK-001","stockError":"STK-001: sin existencias","version":0}],
                         "audit":{"createdBy":"ana.ruiz"}}""",
                 )
+                "/api/stock/materials" -> page(
+                    if (page == 0) {
+                        """{"id":"mat-1","code":"M-01","name":"Pendola","unitOfMeasure":"ud","active":true,"audit":{}},
+                           {"id":"mat-2","code":"M-02","name":"Grifa de anclaje","unitOfMeasure":"ud","active":true}"""
+                    } else {
+                        """{"id":"mat-3","code":"HC-107","name":"Hilo de contacto","unitOfMeasure":"m","active":true}"""
+                    },
+                    totalPages = 2,
+                )
+                "/api/stock/warehouses" -> page("""{"id":"w-1","code":"ALM-1","name":"Almacen de obra","active":true}""")
                 "/api/configuration/tracks/filter" -> page("""{"id":7,"name":"VIA 1","executionPackageId":4,"enabled":true,"stationIds":[1]}""")
                 "/api/configuration/execution-packages/filter" -> page("""{"id":4,"name":"EP4","enabled":true}""")
                 else -> MockResponse.Builder().code(404).build()

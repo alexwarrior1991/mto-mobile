@@ -14,3 +14,12 @@ data object NewReportRoute
 
 @Serializable
 data class AddEntriesRoute(val reportId: String)
+
+@Serializable
+data class ReportPeopleRoute(val reportId: String)
+
+@Serializable
+data class ReportVehiclesRoute(val reportId: String)
+
+@Serializable
+data class AddMaterialRoute(val reportId: String)

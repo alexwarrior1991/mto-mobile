@@ -6,6 +6,10 @@ import com.alejandro.mtomobile.core.auth.SessionState
 import com.alejandro.mtomobile.core.database.ExecutionPackageEntity
 import com.alejandro.mtomobile.core.database.LocalDataOwner
 import com.alejandro.mtomobile.core.database.OutboxDao
+import com.alejandro.mtomobile.core.database.StockDao
+import com.alejandro.mtomobile.core.database.StockMaterialEntity
+import com.alejandro.mtomobile.core.database.StockWarehouseEntity
+import com.alejandro.mtomobile.feature.production.remote.StockApi
 import com.alejandro.mtomobile.core.database.ReferenceDao
 import com.alejandro.mtomobile.core.database.ReportDao
 import com.alejandro.mtomobile.core.database.SyncStateDao
@@ -82,6 +86,8 @@ class ProductionSynchronizer @Inject constructor(
     private val clock: Clock,
     private val outbox: ProductionOutbox,
     private val outboxDao: OutboxDao,
+    private val stockApi: StockApi,
+    private val stockDao: StockDao,
 ) {
     private val mutex = Mutex()
 
@@ -125,6 +131,8 @@ class ProductionSynchronizer @Inject constructor(
         launch { referenceDao.replaceActivities(api.activities().map { it.toEntity() }) }
         launch { referenceDao.replaceVehicles(api.vehicles(active = true).map { it.toEntity() }) }
         if (session.has(CONFIGURATION_API, "config-read")) launch { pullNames() }
+        // Sin `stock-read` no se pide (sería un 403), y entonces la app no ofrece apuntar material.
+        if (session.has(STOCK_API, "stock-read") && session.has(PRODUCTION_API, "production-write")) launch { pullStock() }
 
         launch {
             val elements = packages.map { pkg -> async { allPages { page -> api.elements(pkg, page, PAGE_SIZE) } } }.awaitAll().flatten()
@@ -181,6 +189,22 @@ class ProductionSynchronizer @Inject constructor(
         }
     }
 
+    /** El catálogo del almacén, para apuntar material. Si mto-stock no contesta, se queda el de la vez anterior y lo demás sigue. */
+    private suspend fun pullStock() {
+        try {
+            val materials = allPages { page -> stockApi.materials(page, STOCK_PAGE_SIZE) }
+            val warehouses = allPages { page -> stockApi.warehouses(page, STOCK_PAGE_SIZE) }
+            stockDao.replace(
+                materials.map { StockMaterialEntity(it.id, it.code, it.name, it.unitOfMeasure) },
+                warehouses.map { StockWarehouseEntity(it.id, it.code, it.name) },
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: ApiException) {
+        } catch (_: SerializationException) {
+        }
+    }
+
     private suspend fun <T> allPages(fetch: suspend (page: Int) -> PageDto<T>): List<T> {
         val all = mutableListOf<T>()
         var page = 0
@@ -203,6 +227,8 @@ class ProductionSynchronizer @Inject constructor(
         const val RESOURCE = "production"
         const val PRODUCTION_API = "mto-production-api"
         private const val CONFIGURATION_API = "mto-configuration-api"
+        const val STOCK_API = "mto-stock-api"
+        private const val STOCK_PAGE_SIZE = 200
         private const val PAGE_SIZE = 500
         private const val NAMES_PAGE_SIZE = 1000
         private const val DETAIL_PARALLELISM = 4

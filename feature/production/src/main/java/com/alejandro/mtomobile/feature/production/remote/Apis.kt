@@ -8,6 +8,7 @@ import retrofit2.http.GET
 import retrofit2.http.Header
 import retrofit2.http.PATCH
 import retrofit2.http.POST
+import retrofit2.http.PUT
 import retrofit2.http.Path
 import retrofit2.http.Query
 
@@ -69,6 +70,19 @@ interface ProductionApi {
     @DELETE("api/production/daily-reports/{id}/entries/{entryId}")
     suspend fun deleteEntry(@Path("id") id: String, @Path("entryId") entryId: String)
 
+    /** La lista entera: repetirla deja lo mismo, así que no necesita clave. */
+    @PUT("api/production/daily-reports/{id}/people")
+    suspend fun replacePeople(@Path("id") id: String, @Body body: ReplacePeopleBody): ReportDto
+
+    @PUT("api/production/daily-reports/{id}/vehicles")
+    suspend fun replaceVehicles(@Path("id") id: String, @Body body: ReplaceVehiclesBody): ReportDto
+
+    @POST("api/production/daily-reports/{id}/materials")
+    suspend fun addMaterial(@Path("id") id: String, @Header(IDEMPOTENCY_KEY) key: String, @Body body: AddMaterialBody): ReportMaterialDto
+
+    @DELETE("api/production/daily-reports/{id}/materials/{lineId}")
+    suspend fun deleteMaterial(@Path("id") id: String, @Path("lineId") lineId: String)
+
     @POST("api/production/daily-reports/{id}/submit")
     suspend fun submit(@Path("id") id: String): ReportDto
 
@@ -85,4 +99,17 @@ interface ConfigurationApi {
 
     @POST("api/configuration/execution-packages/filter")
     suspend fun executionPackages(@Query("page") page: Int, @Query("size") size: Int, @Body filter: JsonObject = JsonObject(emptyMap())): PageDto<NamedDto>
+}
+
+/**
+ * Los catálogos de mto-stock, para apuntar material (`stock-read`). Su lista no tiene orden por defecto:
+ * viaja siempre, con el id para desempatar, o una fila podría salir en dos páginas o en ninguna.
+ */
+interface StockApi {
+
+    @GET("api/stock/materials?active=true&sort=code,asc&sort=id,asc")
+    suspend fun materials(@Query("page") page: Int, @Query("size") size: Int): PageDto<StockMaterialDto>
+
+    @GET("api/stock/warehouses?active=true&sort=code,asc&sort=id,asc")
+    suspend fun warehouses(@Query("page") page: Int, @Query("size") size: Int): PageDto<StockWarehouseDto>
 }

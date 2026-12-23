@@ -23,6 +23,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.res.pluralStringResource
 import com.alejandro.mtomobile.feature.production.data.LocalRuleException
+import com.alejandro.mtomobile.feature.production.data.ProductionOutbox
 import com.alejandro.mtomobile.feature.production.model.ChangeKind
 import com.alejandro.mtomobile.feature.production.model.SyncProblem
 import androidx.compose.material3.Card
@@ -50,7 +51,14 @@ import com.alejandro.mtomobile.feature.production.model.formatKp
 import com.alejandro.mtomobile.feature.production.model.formatQuantity
 
 @Composable
-fun ReportDetailScreen(onBack: () -> Unit, onAddEntries: (String) -> Unit, viewModel: ReportDetailViewModel = hiltViewModel()) {
+fun ReportDetailScreen(
+    onBack: () -> Unit,
+    onAddEntries: (String) -> Unit,
+    onEditPeople: (String) -> Unit = {},
+    onEditVehicles: (String) -> Unit = {},
+    onAddMaterial: (String) -> Unit = {},
+    viewModel: ReportDetailViewModel = hiltViewModel(),
+) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val loaded = state as? ReportDetailUiState.Loaded
     val title = loaded?.report?.summary?.code?.ifEmpty { stringResource(R.string.production_report_unsent) } ?: stringResource(R.string.production_reports_title)
@@ -67,7 +75,12 @@ fun ReportDetailScreen(onBack: () -> Unit, onAddEntries: (String) -> Unit, viewM
                     report = current.report,
                     actions = ReportActions(
                         canEdit = current.canWrite && current.report.editable,
+                        canAddMaterial = current.canAddMaterial && current.report.editable,
                         onAddEntries = { onAddEntries(viewModel.reportId) },
+                        onEditPeople = { onEditPeople(viewModel.reportId) },
+                        onEditVehicles = { onEditVehicles(viewModel.reportId) },
+                        onAddMaterial = { onAddMaterial(viewModel.reportId) },
+                        onRemoveMaterial = viewModel::onRemoveMaterial,
                         onRemoveEntry = viewModel::onRemoveEntry,
                         onSaveNotes = viewModel::onSaveNotes,
                         onSubmit = viewModel::onSubmit,
@@ -83,6 +96,12 @@ fun ReportDetailScreen(onBack: () -> Unit, onAddEntries: (String) -> Unit, viewM
 /** Lo que la ficha deja hacer. Sin permiso, o fuera de borrador, [canEdit] es falso y nada de escribir se ofrece. */
 internal data class ReportActions(
     val canEdit: Boolean = false,
+    /** Además de poder editar, hace falta el catálogo del almacén en el dispositivo (`stock-read`). */
+    val canAddMaterial: Boolean = false,
+    val onEditPeople: () -> Unit = {},
+    val onEditVehicles: () -> Unit = {},
+    val onAddMaterial: () -> Unit = {},
+    val onRemoveMaterial: (String) -> Unit = {},
     val onAddEntries: () -> Unit = {},
     val onRemoveEntry: (String) -> Unit = {},
     val onSaveNotes: (String, String) -> Unit = { _, _ -> },
@@ -99,6 +118,11 @@ internal fun rememberRefusalText(): (LocalRuleException.Rule) -> String {
         LocalRuleException.Rule.NOT_EDITABLE to stringResource(R.string.production_rule_not_editable),
         LocalRuleException.Rule.NOTHING_TO_RECORD to stringResource(R.string.production_form_no_elements),
         LocalRuleException.Rule.SYNCING to stringResource(R.string.production_rule_syncing),
+        LocalRuleException.Rule.NO_PEOPLE to stringResource(R.string.production_rule_no_people),
+        LocalRuleException.Rule.UNKNOWN_PERSON to stringResource(R.string.production_rule_unknown_person),
+        LocalRuleException.Rule.TOO_MANY_VEHICLES to stringResource(R.string.production_rule_too_many_vehicles, ProductionOutbox.MAX_VEHICLES),
+        LocalRuleException.Rule.UNKNOWN_MATERIAL to stringResource(R.string.production_rule_unknown_material),
+        LocalRuleException.Rule.NOT_REMOVABLE to stringResource(R.string.production_rule_not_removable),
     )
     return { texts.getValue(it) }
 }
@@ -166,9 +190,11 @@ internal fun ReportDetailContent(report: ReportDetail, actions: ReportActions = 
                 Line(left = "${person.name} · ${roleLabel(person.role)}", right = stringResource(R.string.production_hours, formatQuantity(person.hours).ifEmpty { "0" }))
             }
         }
+        if (actions.canEdit) OutlinedButton(onClick = actions.onEditPeople, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.production_edit_people)) }
         Section(stringResource(R.string.production_section_vehicles), empty = report.vehicles.isEmpty()) {
             report.vehicles.forEach { Line(left = it, right = null) }
         }
+        if (actions.canEdit) OutlinedButton(onClick = actions.onEditVehicles, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.production_edit_vehicles)) }
         Section(stringResource(R.string.production_section_entries), empty = report.entries.isEmpty()) {
             report.entries.forEachIndexed { index, entry ->
                 if (index > 0) HorizontalDivider()
@@ -187,8 +213,12 @@ internal fun ReportDetailContent(report: ReportDetail, actions: ReportActions = 
                     style = MaterialTheme.typography.bodySmall,
                     color = if (material.status == MaterialStatus.SYNCED) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
                 )
+                if (material.pending) Text(stringResource(R.string.production_entry_pending), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.tertiary)
+                // Solo lo que seguro no ha salido del almacén: lo que salió, o pudo salir, se queda.
+                if (actions.canEdit && material.removable) TextButton(onClick = { actions.onRemoveMaterial(material.id) }) { Text(stringResource(R.string.production_remove)) }
             }
         }
+        if (actions.canAddMaterial) OutlinedButton(onClick = actions.onAddMaterial, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.production_add_material)) }
         report.notes?.takeIf(String::isNotBlank)?.let { Section(stringResource(R.string.production_section_notes), empty = false) { Text(it, style = MaterialTheme.typography.bodyMedium) } }
         report.incidents?.takeIf(String::isNotBlank)?.let { Section(stringResource(R.string.production_section_incidents), empty = false) { Text(it, style = MaterialTheme.typography.bodyMedium) } }
         if (actions.canEdit) {
@@ -218,6 +248,10 @@ private fun ProblemCard(problem: SyncProblem, actions: ReportActions) {
             ChangeKind.SAVE_NOTES -> R.string.production_change_notes
             ChangeKind.DELETE_ENTRY -> R.string.production_change_remove
             ChangeKind.SUBMIT -> R.string.production_change_submit
+            ChangeKind.REPLACE_PEOPLE -> R.string.production_change_people
+            ChangeKind.REPLACE_VEHICLES -> R.string.production_change_vehicles
+            ChangeKind.ADD_MATERIAL -> R.string.production_change_material
+            ChangeKind.DELETE_MATERIAL -> R.string.production_change_remove_material
             ChangeKind.UNKNOWN -> R.string.production_unknown
         },
     )

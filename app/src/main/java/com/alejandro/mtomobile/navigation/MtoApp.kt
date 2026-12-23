@@ -15,6 +15,12 @@ import androidx.navigation.compose.rememberNavController
 import com.alejandro.mtomobile.MainViewModel
 import com.alejandro.mtomobile.core.auth.SessionState
 import com.alejandro.mtomobile.feature.production.ui.AddEntriesRoute
+import com.alejandro.mtomobile.feature.production.ui.AddMaterialRoute
+import com.alejandro.mtomobile.feature.production.ui.AddMaterialScreen
+import com.alejandro.mtomobile.feature.production.ui.ReportPeopleRoute
+import com.alejandro.mtomobile.feature.production.ui.ReportPeopleScreen
+import com.alejandro.mtomobile.feature.production.ui.ReportVehiclesRoute
+import com.alejandro.mtomobile.feature.production.ui.ReportVehiclesScreen
 import com.alejandro.mtomobile.feature.production.ui.AddEntriesScreen
 import com.alejandro.mtomobile.feature.production.ui.NewReportRoute
 import com.alejandro.mtomobile.feature.production.ui.NewReportScreen
@@ -67,8 +73,14 @@ fun MtoApp(viewModel: MainViewModel) {
                         ReportDetailScreen(
                             onBack = navController::popBackStack,
                             onAddEntries = { id -> navController.navigate(AddEntriesRoute(id)) },
+                            onEditPeople = { id -> navController.navigate(ReportPeopleRoute(id)) },
+                            onEditVehicles = { id -> navController.navigate(ReportVehiclesRoute(id)) },
+                            onAddMaterial = { id -> navController.navigate(AddMaterialRoute(id)) },
                         )
                     }
+                    composable<ReportPeopleRoute> { ReportPeopleScreen(onBack = navController::popBackStack) }
+                    composable<ReportVehiclesRoute> { ReportVehiclesScreen(onBack = navController::popBackStack) }
+                    composable<AddMaterialRoute> { AddMaterialScreen(onBack = navController::popBackStack) }
                     composable<NewReportRoute> {
                         NewReportScreen(
                             onBack = navController::popBackStack,

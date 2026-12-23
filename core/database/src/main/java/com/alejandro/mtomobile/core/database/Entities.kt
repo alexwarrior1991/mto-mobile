@@ -197,7 +197,17 @@ data class ReportMaterialEntity(
     val notes: String?,
     val stockStatus: String?,
     val stockError: String?,
+    /** La operación pendiente que creó esta línea en el dispositivo; `null` si la línea viene del servicio. */
+    val pendingOperationId: Long? = null,
 )
+
+/** Un material del catálogo de mto-stock: lo justo para elegirlo sin cobertura. */
+@Entity(tableName = "stock_material", indices = [Index("code")])
+data class StockMaterialEntity(@PrimaryKey val id: String, val code: String, val name: String, val unitOfMeasure: String?)
+
+/** Un almacén de mto-stock. */
+@Entity(tableName = "stock_warehouse")
+data class StockWarehouseEntity(@PrimaryKey val id: String, val code: String, val name: String)
 
 /**
  * Una escritura hecha en el dispositivo que el servicio aún no tiene: la cola de salida. Se mandan en su
