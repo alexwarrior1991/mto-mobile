@@ -4,7 +4,11 @@ import dagger.Module
 import dagger.Provides
 import dagger.hilt.InstallIn
 import dagger.hilt.components.SingletonComponent
+import kotlinx.serialization.json.Json
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
+import retrofit2.Retrofit
+import retrofit2.converter.kotlinx.serialization.asConverterFactory
 import java.time.Duration
 import javax.inject.Qualifier
 import javax.inject.Singleton
@@ -37,4 +41,25 @@ object NetworkModule {
             .addInterceptor(correlation)
             .addInterceptor(bearer)
             .build()
+
+    /**
+     * Cómo se lee una respuesta: los DTO son un subconjunto (lo desconocido se ignora, así un campo nuevo
+     * en el servicio no rompe nada), lo que falta toma su valor por defecto y un `null` no viaja.
+     */
+    @Provides
+    @Singleton
+    fun json(): Json = Json {
+        ignoreUnknownKeys = true
+        explicitNulls = false
+        coerceInputValues = true
+    }
+
+    /** Retrofit sobre el cliente de la API: cada llamada es una función `suspend`. */
+    @Provides
+    @Singleton
+    fun retrofit(config: ApiConfig, @ApiHttpClient client: OkHttpClient, json: Json): Retrofit = Retrofit.Builder()
+        .baseUrl(config.baseUrl.trimEnd('/') + "/")
+        .client(client)
+        .addConverterFactory(json.asConverterFactory("application/json".toMediaType()))
+        .build()
 }

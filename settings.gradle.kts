@@ -28,4 +28,6 @@ include(":core:common")
 include(":core:designsystem")
 include(":core:auth")
 include(":core:network")
+include(":core:database")
+include(":feature:production")
  

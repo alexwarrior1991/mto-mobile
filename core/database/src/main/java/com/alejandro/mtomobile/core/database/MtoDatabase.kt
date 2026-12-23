@@ -1,0 +1,73 @@
+package com.alejandro.mtomobile.core.database
+
+import android.content.Context
+import androidx.room.Database
+import androidx.room.Room
+import androidx.room.RoomDatabase
+import androidx.room.TypeConverters
+import androidx.room.withTransaction
+import com.alejandro.mtomobile.core.common.coroutines.Dispatcher
+import com.alejandro.mtomobile.core.common.coroutines.MtoDispatcher
+import dagger.Module
+import dagger.Provides
+import dagger.hilt.InstallIn
+import dagger.hilt.android.qualifiers.ApplicationContext
+import dagger.hilt.components.SingletonComponent
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.withContext
+import javax.inject.Inject
+import javax.inject.Singleton
+
+@Database(
+    entities = [
+        TeamEntity::class, ActivityEntity::class, WorkElementEntity::class, WireRunEntity::class,
+        FleetVehicleEntity::class, TrackEntity::class, ExecutionPackageEntity::class,
+        DailyReportEntity::class, ReportPersonEntity::class, ReportVehicleEntity::class,
+        ReportEntryEntity::class, ReportMaterialEntity::class, SyncStateEntity::class, DataOwnerEntity::class,
+    ],
+    version = 1,
+    exportSchema = true,
+)
+@TypeConverters(Converters::class)
+abstract class MtoDatabase : RoomDatabase() {
+    abstract fun referenceDao(): ReferenceDao
+    abstract fun reportDao(): ReportDao
+    abstract fun syncStateDao(): SyncStateDao
+}
+
+/**
+ * De quién son los datos del dispositivo. Un dispositivo es de una persona, pero si entra otra no puede
+ * ver lo de la anterior: al cambiar el dueño se borra todo antes de traer lo suyo.
+ */
+@Singleton
+class LocalDataOwner @Inject constructor(
+    private val database: MtoDatabase,
+    @param:Dispatcher(MtoDispatcher.IO) private val ioDispatcher: CoroutineDispatcher,
+) {
+    /** Deja la base a nombre de [userId]. Devuelve `true` si había datos de otra persona y se han borrado. */
+    suspend fun claim(userId: String): Boolean {
+        val previous = database.syncStateDao().owner()
+        if (previous == userId) return false
+        // `clearAllTables` bloquea: va al dispatcher de E/S.
+        withContext(ioDispatcher) { database.clearAllTables() }
+        database.withTransaction { database.syncStateDao().saveOwner(DataOwnerEntity(userId = userId)) }
+        return previous != null
+    }
+
+    /** Al salir: nada de la persona se queda en el dispositivo. */
+    suspend fun clear() = withContext(ioDispatcher) { database.clearAllTables() }
+}
+
+@Module
+@InstallIn(SingletonComponent::class)
+object DatabaseModule {
+
+    @Provides
+    @Singleton
+    fun database(@ApplicationContext context: Context): MtoDatabase =
+        Room.databaseBuilder(context, MtoDatabase::class.java, "mto.db").build()
+
+    @Provides fun referenceDao(database: MtoDatabase): ReferenceDao = database.referenceDao()
+    @Provides fun reportDao(database: MtoDatabase): ReportDao = database.reportDao()
+    @Provides fun syncStateDao(database: MtoDatabase): SyncStateDao = database.syncStateDao()
+}

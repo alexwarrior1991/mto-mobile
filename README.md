@@ -13,7 +13,7 @@ servicios; aquí solo se evita ofrecer lo que va a fallar.
 | Fase | Contenido | Estado |
 |---|---|---|
 | 0 | Módulos, tema, entrada con Keycloak, sesión que aguanta sin cobertura, red con errores tipados, CI | hecha |
-| 1 | Producción en lectura: datos de referencia y mis partes, en el dispositivo (Room) | pendiente |
+| 1 | Producción en lectura: datos de referencia y mis partes, en el dispositivo (Room), con su sincronización | hecha |
 | 2 | Producción en escritura: el parte entero sin cobertura, con su cola de sincronización | pendiente |
 | 3 | Encargado: aprobar y rechazar, avance de una vía | pendiente |
 | 4 | Mantenimiento: turno, tareas, checklist, defectos, material, inspecciones | pendiente |
@@ -23,8 +23,19 @@ servicios; aquí solo se evita ofrecer lo que va a fallar.
 ## Stack
 
 Kotlin 2.3, Jetpack Compose con Material 3, una sola actividad, Navigation Compose con rutas tipadas,
-ViewModel con `StateFlow`, **corrutinas y Flow en todo lo asíncrono**, Hilt, OkHttp, kotlinx.serialization y
-DataStore. Android 8 (API 26) como mínimo. Castellano e inglés.
+ViewModel con `StateFlow`, **corrutinas y Flow en todo lo asíncrono**, Hilt, Room, WorkManager, Retrofit sobre
+OkHttp, kotlinx.serialization y DataStore. Android 8 (API 26) como mínimo. Castellano e inglés.
+
+## Qué hay en el dispositivo
+
+Al entrar, y después cada cuatro horas mientras haya red, la aplicación trae de `mto-production` lo que la
+persona necesita y lo guarda: sus equipos, las actividades, la flota, los elementos y los cantones de sus
+paquetes, los nombres de las vías (de `mto-configuration`, con `config-read`) y los partes de los últimos
+30 días, cada uno con su detalle. Quien figura en algún equipo trae lo de sus equipos; quien no figura en
+ninguno, lo de todos: el mismo ámbito que aplica el servicio.
+
+Las pantallas leen siempre de esa base, con cobertura o sin ella, y dicen de cuándo son los datos. Al salir
+se borra todo; si entra otra persona, también.
 
 ## Probar en local
 

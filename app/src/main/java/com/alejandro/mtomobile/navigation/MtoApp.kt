@@ -14,6 +14,10 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import com.alejandro.mtomobile.MainViewModel
 import com.alejandro.mtomobile.core.auth.SessionState
+import com.alejandro.mtomobile.feature.production.ui.ReportDetailRoute
+import com.alejandro.mtomobile.feature.production.ui.ReportDetailScreen
+import com.alejandro.mtomobile.feature.production.ui.ReportsRoute
+import com.alejandro.mtomobile.feature.production.ui.ReportsScreen
 import com.alejandro.mtomobile.ui.home.HomeScreen
 import com.alejandro.mtomobile.ui.login.LoginScreen
 import kotlinx.serialization.Serializable
@@ -43,7 +47,19 @@ fun MtoApp(viewModel: MainViewModel) {
                 val navController = rememberNavController()
                 NavHost(navController = navController, startDestination = HomeRoute) {
                     composable<HomeRoute> {
-                        HomeScreen(onSignOut = viewModel::onSignOutClicked)
+                        HomeScreen(
+                            onSignOut = viewModel::onSignOutClicked,
+                            onOpenProduction = { navController.navigate(ReportsRoute) },
+                        )
+                    }
+                    composable<ReportsRoute> {
+                        ReportsScreen(
+                            onBack = navController::popBackStack,
+                            onOpenReport = { id -> navController.navigate(ReportDetailRoute(id)) },
+                        )
+                    }
+                    composable<ReportDetailRoute> {
+                        ReportDetailScreen(onBack = navController::popBackStack)
                     }
                 }
             }

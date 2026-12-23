@@ -1,0 +1,10 @@
+package com.alejandro.mtomobile.feature.production.ui
+
+import kotlinx.serialization.Serializable
+
+/** Las rutas de producción, tipadas. El nombre del argumento es el que lee el ViewModel de la ficha. */
+@Serializable
+data object ReportsRoute
+
+@Serializable
+data class ReportDetailRoute(val reportId: String)

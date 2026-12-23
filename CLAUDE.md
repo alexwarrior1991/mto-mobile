@@ -46,7 +46,14 @@ Módulos Gradle; las versiones, en `gradle/libs.versions.toml` y en ningún otro
 - `:core:network` — el cliente HTTP hacia `mto-gateway`: `ApiException` y `ApiProblem` (los errores
   tipados), los tres interceptores y `NetworkModule`.
 
-Cada fase añade su `:feature:<módulo>`, y la 1, `:core:database` (Room) y `:core:sync` (WorkManager).
+- `:core:database` — Room: las fotos de lo que da `mto-production` (`Entities.kt`), sus DAO, `MtoDatabase` y
+  `LocalDataOwner` (de quién son los datos). El esquema de cada versión se versiona en `schemas/`.
+- `:feature:production` — `remote/` (Retrofit: `ProductionApi`, `ConfigurationApi` y sus DTO), `data/`
+  (`ProductionSynchronizer`, `ProductionRepository`, `ProductionSyncWorker` y su planificador), `model/` (lo
+  que pintan las pantallas) y `ui/` (la lista de partes y la ficha de uno).
+
+`:app` lleva además `SessionDataCoordinator`, que ata los datos del dispositivo a la sesión. Cada fase
+añade su `:feature:<módulo>`.
 
 ### Reglas que no se rompen
 
@@ -79,6 +86,24 @@ Cada fase añade su `:feature:<módulo>`, y la 1, `:core:database` (Room) y `:co
   `Unanswered`. Un cuerpo HTML nunca se enseña.
 - **Cada llamada lleva un `X-Correlation-Id` nuevo**: es la referencia de un error.
 - **HTTP sin cifrar solo en depuración** (`app/src/debug/res/xml/network_security_config.xml`).
+- **Las pantallas leen de la base del dispositivo, nunca de la red.** Un repositorio expone `Flow` de Room;
+  la red solo escribe en la base (`ProductionSynchronizer`), y la pantalla se repinta sola. Con cobertura o
+  sin ella se ve lo mismo, y se dice de cuándo es.
+- **Una pasada de sincronización a la vez** (`Mutex`), lo independiente a la vez (`async`) y el detalle de
+  los partes de cuatro en cuatro (`Semaphore`). Cada cosa se guarda en su transacción, entera o nada. Sin
+  respuesta no es un error que enseñar: lo guardado sigue valiendo (`SyncOutcome.Offline`).
+- **El ámbito de lo que se trae es el del servicio** (`ProductionScope` de `mto-production`): quien figura
+  en algún equipo, lo de sus equipos; quien no figura en ninguno, lo de todos.
+- **Solo se pide el detalle de un parte que cambió**: la lista trae su `version`, y `detailVersion` dice
+  con cuál se guardó el detalle.
+- **Lo guardado son fotos, no un modelo**: los enumerados van como la cadena leída (uno nuevo en el servicio
+  no rompe nada; en pantalla es `UNKNOWN` y no abre nada), los DTO son un subconjunto con valores por
+  defecto, y lo que no se sabe nombrar se dice por su id (`#7`).
+- **Un decimal no pasa por coma flotante**: se lee del literal del JSON (`DecimalSerializer`), es
+  `BigDecimal` en memoria y texto en la base. Una cantidad es `numeric(19,6)` y un `Double` guarda 15 cifras.
+- **Los datos del dispositivo son de una persona** (`LocalDataOwner`): salir los borra, y si entra otra,
+  también. Una sesión caducada no borra nada: la persona no ha salido.
+- **Un cambio de esquema es una versión nueva de la base con su migración**, y su JSON en `schemas/`.
 - **Todo texto de pantalla es un recurso**, en `values` (inglés) y `values-es`. Un idioma nuevo va también
   a `locales_config.xml` y a `localeFilters`.
 - **Solo licencias libres** (Apache-2.0, MIT, BSD, y OFL-1.1 para la fuente).
@@ -87,6 +112,8 @@ Cada fase añade su `:feature:<módulo>`, y la 1, `:core:database` (Room) y `:co
 
 Una clase por capa; se añaden casos, no clases: `AuthLayerTest` (PKCE, los claims, el cliente OIDC contra un
 Keycloak simulado con MockWebServer y el gestor de sesión con dobles), `NetworkLayerTest` (la cadena de
-interceptores real contra un gateway simulado) y `ViewLayerTest` (lo que deciden los ViewModel). Todo corre
-en JVM; las corrutinas, con `runTest` y su planificador. Lo que necesita un dispositivo (el Keystore, la
+interceptores real contra un gateway simulado), `DatabaseLayerTest` (los DAO contra SQLite de verdad, con
+Robolectric), `ProductionLayerTest` (producción de punta a punta: Retrofit contra un gateway simulado y la
+base de verdad; se comprueba lo que queda en el dispositivo y lo que se pidió) y `ViewLayerTest` (lo que
+deciden los ViewModel). Todo corre en JVM; las corrutinas, con `runTest` y su planificador. Lo que necesita un dispositivo (el Keystore, la
 Custom Tab) queda detrás de una interfaz con su doble.

@@ -1,5 +1,6 @@
 package com.alejandro.mtomobile.ui.home
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
@@ -28,14 +29,14 @@ import com.alejandro.mtomobile.R
 import com.alejandro.mtomobile.core.designsystem.MtoTheme
 
 @Composable
-fun HomeScreen(onSignOut: () -> Unit, viewModel: HomeViewModel = hiltViewModel()) {
+fun HomeScreen(onSignOut: () -> Unit, onOpenProduction: () -> Unit, viewModel: HomeViewModel = hiltViewModel()) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
-    HomeContent(state, onSignOut)
+    HomeContent(state, onSignOut, onOpenProduction)
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun HomeContent(state: HomeUiState, onSignOut: () -> Unit) {
+private fun HomeContent(state: HomeUiState, onSignOut: () -> Unit, onOpenProduction: () -> Unit) {
     Scaffold(
         topBar = {
             TopAppBar(
@@ -69,7 +70,7 @@ private fun HomeContent(state: HomeUiState, onSignOut: () -> Unit) {
             }
 
             Text(stringResource(R.string.home_modules), style = MaterialTheme.typography.titleSmall)
-            if (state.production.any) ModuleCard(stringResource(R.string.home_module_production), state.production)
+            if (state.production.any) ModuleCard(stringResource(R.string.home_module_production), state.production, onClick = onOpenProduction.takeIf { state.production.read })
             if (state.maintenance.any) ModuleCard(stringResource(R.string.home_module_maintenance), state.maintenance)
             if (!state.production.any && !state.maintenance.any) {
                 Text(stringResource(R.string.home_module_none), style = MaterialTheme.typography.bodyMedium)
@@ -79,17 +80,17 @@ private fun HomeContent(state: HomeUiState, onSignOut: () -> Unit) {
 }
 
 @Composable
-private fun ModuleCard(title: String, access: ModuleAccess) {
+private fun ModuleCard(title: String, access: ModuleAccess, onClick: (() -> Unit)? = null) {
     val can = listOfNotNull(
         stringResource(R.string.home_can_read).takeIf { access.read },
         stringResource(R.string.home_can_write).takeIf { access.write },
         stringResource(R.string.home_can_supervise).takeIf { access.supervise },
     )
-    Card(modifier = Modifier.fillMaxWidth()) {
+    Card(modifier = Modifier.fillMaxWidth().then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(title, style = MaterialTheme.typography.titleMedium)
             Text(can.joinToString(" · "), style = MaterialTheme.typography.bodyMedium)
-            Text(stringResource(R.string.home_coming_soon), style = MaterialTheme.typography.bodySmall)
+            if (onClick == null) Text(stringResource(R.string.home_coming_soon), style = MaterialTheme.typography.bodySmall)
         }
     }
 }
@@ -101,6 +102,7 @@ private fun HomePreview() {
         HomeContent(
             HomeUiState("Jefe de Equipo", "jefe.equipo", online = false, production = ModuleAccess(true, true, false)),
             onSignOut = {},
+            onOpenProduction = {},
         )
     }
 }

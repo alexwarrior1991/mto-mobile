@@ -62,6 +62,8 @@ dependencies {
     implementation(project(":core:designsystem"))
     implementation(project(":core:auth"))
     implementation(project(":core:network"))
+    implementation(project(":core:database"))
+    implementation(project(":feature:production"))
 
     implementation(libs.androidx.activity.compose)
     implementation(libs.androidx.browser)
@@ -72,6 +74,9 @@ dependencies {
     implementation(libs.androidx.hilt.navigation.compose)
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.kotlinx.serialization.json)
+    implementation(libs.androidx.work.runtime.ktx)
+    implementation(libs.androidx.hilt.work)
+    ksp(libs.androidx.hilt.compiler)
     implementation(libs.hilt.android)
     ksp(libs.hilt.compiler)
 
