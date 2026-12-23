@@ -25,8 +25,9 @@ android {
         applicationId = "com.alejandro.mtomobile"
         minSdk = libs.versions.minSdk.get().toInt()
         targetSdk = libs.versions.targetSdk.get().toInt()
-        versionCode = 1
-        versionName = "0.1.0"
+        // La versión la pone quien publica (`-Pmto.versionCode=12 -Pmto.versionName=1.2.0`): el flujo de publicación, desde su etiqueta.
+        versionCode = environment("mto.versionCode", "1").toInt()
+        versionName = environment("mto.versionName", "0.1.0")
 
         buildConfigField("String", "ISSUER_URI", "\"${environment("mto.issuerUri", "http://auth.mto.local:8082/realms/mto")}\"")
         buildConfigField("String", "API_BASE_URL", "\"${environment("mto.apiBaseUrl", "http://10.0.2.2:8090")}\"")
@@ -39,8 +40,23 @@ android {
         manifestPlaceholders["redirectScheme"] = redirectScheme
     }
 
+    // La firma de publicación llega de fuera (`mto.keystoreFile` y sus tres claves): el almacén de claves nunca va al repositorio.
+    // Sin ella, la variante de publicación se compila sin firmar, que es lo que comprueba el CI.
+    val keystoreFile = providers.gradleProperty("mto.keystoreFile").orNull
+    signingConfigs {
+        if (keystoreFile != null) {
+            create("release") {
+                storeFile = file(keystoreFile)
+                storePassword = environment("mto.keystorePassword", "")
+                keyAlias = environment("mto.keyAlias", "")
+                keyPassword = environment("mto.keyPassword", "")
+            }
+        }
+    }
     buildTypes {
         release {
+            if (keystoreFile != null) signingConfig = signingConfigs.getByName("release")
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
             optimization {
                 enable = true
                 packageScope = setOf("androidx.**", "kotlin.**", "kotlinx.**")
@@ -70,6 +86,7 @@ dependencies {
     implementation(project(":feature:production"))
     implementation(project(":feature:maintenance"))
     implementation(project(":feature:field"))
+    implementation(project(":feature:inbox"))
 
     implementation(libs.androidx.activity.compose)
     implementation(libs.androidx.browser)

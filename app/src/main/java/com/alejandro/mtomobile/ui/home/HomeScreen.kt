@@ -13,6 +13,7 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -34,14 +35,14 @@ import com.alejandro.mtomobile.R
 import com.alejandro.mtomobile.core.designsystem.MtoTheme
 
 @Composable
-fun HomeScreen(onSignOut: () -> Unit, onOpenProduction: () -> Unit, onOpenMaintenance: () -> Unit = {}, viewModel: HomeViewModel = hiltViewModel()) {
+fun HomeScreen(onSignOut: () -> Unit, onOpenProduction: () -> Unit, onOpenMaintenance: () -> Unit = {}, onOpenInbox: () -> Unit = {}, viewModel: HomeViewModel = hiltViewModel()) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
-    HomeContent(state, onSignOut, onOpenProduction, onOpenMaintenance)
+    HomeContent(state, onSignOut, onOpenProduction, onOpenMaintenance, onOpenInbox)
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun HomeContent(state: HomeUiState, onSignOut: () -> Unit, onOpenProduction: () -> Unit, onOpenMaintenance: () -> Unit = {}) {
+private fun HomeContent(state: HomeUiState, onSignOut: () -> Unit, onOpenProduction: () -> Unit, onOpenMaintenance: () -> Unit = {}, onOpenInbox: () -> Unit = {}) {
     // Cerrar sesión borra lo guardado en el dispositivo: con cambios sin sincronizar se pregunta antes.
     var confirmSignOut by remember { mutableStateOf(false) }
     if (confirmSignOut) {
@@ -86,6 +87,11 @@ private fun HomeContent(state: HomeUiState, onSignOut: () -> Unit, onOpenProduct
             }
 
             Text(stringResource(R.string.home_modules), style = MaterialTheme.typography.titleSmall)
+            if (state.inbox) {
+                OutlinedButton(onClick = onOpenInbox, modifier = Modifier.fillMaxWidth()) {
+                    Text(if (state.unread > 0) stringResource(R.string.home_inbox_unread, state.unread) else stringResource(R.string.home_inbox))
+                }
+            }
             if (state.production.any) ModuleCard(stringResource(R.string.home_module_production), state.production, onClick = onOpenProduction.takeIf { state.production.read })
             if (state.maintenance.any) ModuleCard(stringResource(R.string.home_module_maintenance), state.maintenance, onClick = onOpenMaintenance.takeIf { state.maintenance.read })
             if (!state.production.any && !state.maintenance.any) {

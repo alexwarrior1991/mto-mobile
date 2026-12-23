@@ -57,6 +57,8 @@ Módulos Gradle; las versiones, en `gradle/libs.versions.toml` y en ningún otro
   1.4.x porque la 1.5 exige Java 17 y los módulos compilan para 11.
 - `:feature:field` — el corte en vivo: `data/FieldLink` (el canal), `data/FieldAndroid.kt` (el servicio en
   primer plano, los avisos y el módulo de Hilt) y `ui/` (su pantalla). Sus tablas, en `core/database/FieldStore.kt`.
+- `:feature:inbox` — la bandeja de avisos de `mto-notification` (`Inbox.kt`: la API, la sincronización, el aviso
+  del sistema y su planificador; `InboxScreen.kt`). Su tabla, en `core/database/InboxStore.kt`.
 - `:feature:maintenance` — lo mismo para `mto-maintenance`: `remote/` (`MaintenanceApi` y sus DTO), `data/`
   (`MaintenanceSynchronizer`, `MaintenanceOutbox`, `MaintenanceRepository`, sus dos `Worker` y su planificador),
   `model/` y `ui/` (turnos, un turno, una tarea). No depende de producción; lo que comparten (`MtoTopBar`,
@@ -193,6 +195,14 @@ añade su `:feature:<módulo>`.
   - Mientras se está en un corte vive `FieldLiveService` (primer plano, uso especial), que solo mantiene el
     proceso; el trabajo es del enlace. Salir de la sesión sale del corte.
   - Las tareas no pasan por aquí: se inician y se completan por la API de `mto-maintenance` (su cola de salida).
+- **Los avisos se preguntan, no se empujan** (`InboxSynchronizer`): no hay push. La bandeja se trae al entrar, al
+  abrirla y cada 15 minutos con red (el mínimo de WorkManager), y lo nuevo sin leer sale como aviso del sistema
+  **una vez** (`inbox_item.notified`, que solo sabe el dispositivo; la primera vez no suena nada de lo que ya
+  había). Leer es local al momento y se le dice al servicio después (`pendingRead`); su 404 es que ya no es de la
+  persona. Lo urgente de un corte no va por aquí: va por el canal en vivo.
+- **La firma y la versión de publicación llegan de fuera** (`mto.keystoreFile`…, `mto.versionCode`,
+  `mto.versionName`): el almacén de claves nunca va al repositorio. Una dependencia que use reflexión añade su
+  regla a `app/proguard-rules.pro`; el CI compila la variante de publicación para que R8 no se rompa en silencio.
 - **En mantenimiento solo se ofrece lo que el dispositivo sabe que cabe**: iniciar, una tarea pendiente; completar,
   una abierta con lo que exige medida ya contestado; las dos, con su turno en curso; iniciar el turno, uno
   planificado con su jefe y dos linemen; una inspección, en un turno en curso o cerrado y nunca correcta con un
@@ -217,6 +227,7 @@ base de verdad; se comprueba lo que queda en el dispositivo y lo que se pidió; 
 pierde la respuesta de una escritura ya aplicada y rechaza, y así se prueba la cola de salida: una vez, en orden,
 con su clave, y lo rechazado con su motivo), `MaintenanceLayerTest` (lo mismo contra un `mto-maintenance`
 simulado, que como el de verdad no repite un inicio ni un completado), `FieldLayerTest` (el stub de verdad contra
-un `mto-field` simulado en proceso: órdenes, acuses, cortes de red, reanudación y cada cierre) y `ViewLayerTest` (lo que
+un `mto-field` simulado en proceso: órdenes, acuses, cortes de red, reanudación y cada cierre), `InboxLayerTest`
+(la bandeja: lo nuevo suena una vez, lo leído sin cobertura sube después) y `ViewLayerTest` (lo que
 deciden los ViewModel). Todo corre en JVM; las corrutinas, con `runTest` y su planificador. Lo que necesita un dispositivo (el Keystore, la
 Custom Tab) queda detrás de una interfaz con su doble.

@@ -30,4 +30,6 @@
         <item quantity="many">%1$d cambios hechos en este dispositivo aún no han llegado al servicio. Si cierras sesión se pierden.</item>
         <item quantity="other">%1$d cambios hechos en este dispositivo aún no han llegado al servicio. Si cierras sesión se pierden.</item>
     </plurals>
+    <string name="home_inbox">Avisos</string>
+    <string name="home_inbox_unread">Avisos · %1$d sin leer</string>
 </resources>

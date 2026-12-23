@@ -29,4 +29,6 @@
         <item quantity="one">%1$d change made on this device has not reached the service yet. Signing out loses it.</item>
         <item quantity="other">%1$d changes made on this device have not reached the service yet. Signing out loses them.</item>
     </plurals>
+    <string name="home_inbox">Notifications</string>
+    <string name="home_inbox_unread">Notifications · %1$d unread</string>
 </resources>

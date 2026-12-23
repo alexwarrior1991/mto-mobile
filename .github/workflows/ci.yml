@@ -23,6 +23,9 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
       - name: Tests, lint y APK de depuración
         run: ./gradlew testDebugUnitTest lintDebug assembleDebug
+      # La variante de publicación, sin firmar: que R8 siga pudiendo con todo.
+      - name: APK de publicación (sin firmar)
+        run: ./gradlew :app:assembleRelease
       - uses: actions/upload-artifact@v4
         if: always()
         with:

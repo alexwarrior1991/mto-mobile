@@ -1,0 +1,9 @@
+<resources>
+    <string name="inbox_title">Avisos</string>
+    <string name="inbox_back">Volver</string>
+    <string name="inbox_refresh">Actualizar</string>
+    <string name="inbox_empty">No tienes avisos.</string>
+    <string name="inbox_not_allowed">No tienes permiso para la bandeja de avisos.</string>
+    <string name="inbox_read_all">Marcar todos como leídos</string>
+    <string name="inbox_channel">Avisos</string>
+</resources>

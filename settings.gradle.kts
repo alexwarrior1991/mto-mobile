@@ -33,4 +33,5 @@ include(":core:fieldproto")
 include(":feature:production")
 include(":feature:maintenance")
 include(":feature:field")
+include(":feature:inbox")
  

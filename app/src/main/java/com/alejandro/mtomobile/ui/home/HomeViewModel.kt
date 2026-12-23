@@ -1,6 +1,7 @@
 package com.alejandro.mtomobile.ui.home
 
 import com.alejandro.mtomobile.core.database.FieldDao
+import com.alejandro.mtomobile.core.database.InboxDao
 import com.alejandro.mtomobile.core.database.MaintenanceOutboxDao
 import com.alejandro.mtomobile.core.database.OutboxDao
 import androidx.lifecycle.ViewModel
@@ -29,6 +30,9 @@ data class HomeUiState(
     val maintenance: ModuleAccess = ModuleAccess(false, false, false),
     /** Cambios hechos en el dispositivo que el servicio aún no tiene: cerrar sesión los borraría. */
     val unsynced: Int = 0,
+    /** Puede leer su bandeja de avisos, y cuántos tiene sin leer. */
+    val inbox: Boolean = false,
+    val unread: Int = 0,
 )
 
 @HiltViewModel
@@ -38,14 +42,19 @@ class HomeViewModel @Inject constructor(
     outbox: OutboxDao,
     maintenanceOutbox: MaintenanceOutboxDao,
     field: FieldDao,
+    inbox: InboxDao,
 ) : ViewModel() {
 
     /**
      * Un solo estado para la pantalla, combinado de sus dos fuentes. `WhileSubscribed(5000)`: el callback de
      * red se retira cinco segundos después de dejar de verse la pantalla, y un giro no lo reinicia.
      */
-    val uiState: StateFlow<HomeUiState> = combine(sessions.state, connectivity.isOnline, outbox.count(), maintenanceOutbox.count(), field.pendingEventCount()) { state, online, production, maintenance, live ->
-        homeUiState((state as? SessionState.SignedIn)?.session, online).copy(unsynced = production + maintenance + live)
+    val uiState: StateFlow<HomeUiState> = combine(
+        combine(sessions.state, connectivity.isOnline) { state, online -> (state as? SessionState.SignedIn)?.session to online },
+        combine(outbox.count(), maintenanceOutbox.count(), field.pendingEventCount()) { production, maintenance, live -> production + maintenance + live },
+        inbox.unreadCount(),
+    ) { (session, online), unsynced, unread ->
+        homeUiState(session, online).copy(unsynced = unsynced, inbox = session?.has("mto-notification-api", "notification-inbox") == true, unread = unread)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), HomeUiState())
 }
 

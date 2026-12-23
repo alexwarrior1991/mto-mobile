@@ -18,7 +18,7 @@ servicios; aquí solo se evita ofrecer lo que va a fallar.
 | 3 | Encargado: aprobar y rechazar partes (también sin cobertura), y el avance por vía con su tira | hecha |
 | 4 | Mantenimiento: mis turnos con sus tareas sin cobertura; iniciar y cerrar el turno; iniciar y completar una tarea, con su checklist, sus defectos y su material; registrar un defecto o una inspección sobre un activo | hecha |
 | 5 | `mto-field`: el canal en vivo del corte por gRPC, con la pantalla apagada: mensajes del supervisor, desalojo con acuse, «fuera de vía», kp y cuenta atrás | hecha (sin probar en un dispositivo) |
-| 6 | Distribución y avisos push | pendiente |
+| 6 | Avisos: la bandeja de `mto-notification` en el móvil, con aviso del sistema de lo nuevo (preguntando, sin push). Publicación: variante firmada con R8 y su flujo por etiqueta | hecha (el push de verdad, pendiente de decidir) |
 
 ## Stack
 
@@ -88,3 +88,28 @@ El APK queda en `app/build/outputs/apk/debug/`.
 ## Licencias
 
 JetBrains Mono va empaquetada bajo OFL-1.1 (`core/designsystem/JETBRAINS-MONO-OFL.txt`).
+
+## Publicar una versión
+
+Una etiqueta `v1.2.3` en GitHub lanza `.github/workflows/release.yml`: pasa los tests, compila la variante de
+publicación (R8, firmada) y cuelga `mto-mobile-1.2.3.apk` de su release, de donde se instala a mano o desde un MDM.
+Hace falta, una sola vez, en el repositorio:
+
+| Dónde | Nombre | Qué es |
+|---|---|---|
+| Secreto | `MTO_KEYSTORE_BASE64` | el almacén de claves de firma, en base64 (`base64 -w0 mto.jks`) |
+| Secreto | `MTO_KEYSTORE_PASSWORD`, `MTO_KEY_ALIAS`, `MTO_KEY_PASSWORD` | sus claves |
+| Variable | `MTO_ISSUER_URI` | el realm de Keycloak, por HTTPS |
+| Variable | `MTO_API_BASE_URL` | el gateway, por HTTPS |
+| Variable | `MTO_FIELD_HOST`, `MTO_FIELD_PORT` | `mto-field` (gRPC con TLS; puerto 443 si no se dice) |
+
+El almacén de claves se crea una vez y **se guarda fuera del repositorio**: una aplicación instalada solo se
+actualiza con otra firmada con la misma clave.
+
+```bash
+keytool -genkeypair -keystore mto.jks -alias mto -keyalg RSA -keysize 4096 -validity 10000
+```
+
+En local, lo mismo con propiedades de Gradle (`-Pmto.keystoreFile=… -Pmto.keystorePassword=… -Pmto.keyAlias=…
+-Pmto.keyPassword=… -Pmto.versionCode=… -Pmto.versionName=…`); sin ellas, `./gradlew :app:assembleRelease` deja
+un APK sin firmar. La variante de publicación solo habla HTTPS.

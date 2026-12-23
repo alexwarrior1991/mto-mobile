@@ -15,6 +15,8 @@ import androidx.navigation.compose.rememberNavController
 import com.alejandro.mtomobile.MainViewModel
 import com.alejandro.mtomobile.core.auth.SessionState
 import com.alejandro.mtomobile.feature.field.ui.FieldRoute
+import com.alejandro.mtomobile.feature.inbox.InboxRoute
+import com.alejandro.mtomobile.feature.inbox.InboxScreen
 import com.alejandro.mtomobile.feature.field.ui.FieldScreen
 import com.alejandro.mtomobile.feature.maintenance.ui.ShiftRoute
 import com.alejandro.mtomobile.feature.maintenance.ui.ShiftScreen
@@ -73,6 +75,7 @@ fun MtoApp(viewModel: MainViewModel) {
                             onSignOut = viewModel::onSignOutClicked,
                             onOpenProduction = { navController.navigate(ReportsRoute) },
                             onOpenMaintenance = { navController.navigate(ShiftsRoute) },
+                            onOpenInbox = { navController.navigate(InboxRoute) },
                         )
                     }
                     composable<ReportsRoute> {
@@ -99,6 +102,7 @@ fun MtoApp(viewModel: MainViewModel) {
                             onOpenLive = { id, code -> navController.navigate(FieldRoute(id, code)) },
                         )
                     }
+                    composable<InboxRoute> { InboxScreen(onBack = navController::popBackStack) }
                     composable<FieldRoute> { FieldScreen(onBack = navController::popBackStack) }
                     composable<TaskRoute> { TaskScreen(onBack = navController::popBackStack) }
                     composable<ProgressRoute> {

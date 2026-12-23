@@ -1,0 +1,9 @@
+<resources>
+    <string name="inbox_title">Notifications</string>
+    <string name="inbox_back">Back</string>
+    <string name="inbox_refresh">Refresh</string>
+    <string name="inbox_empty">You have no notifications.</string>
+    <string name="inbox_not_allowed">You are not allowed to read the notification inbox.</string>
+    <string name="inbox_read_all">Mark all as read</string>
+    <string name="inbox_channel">Notifications</string>
+</resources>
