@@ -131,4 +131,5 @@
         <item quantity="many">%1$d tareas abiertas vuelven a su orden.</item>
         <item quantity="other">%1$d tareas abiertas vuelven a su orden.</item>
     </plurals>
+    <string name="maintenance_live">Corte en vivo</string>
 </resources>

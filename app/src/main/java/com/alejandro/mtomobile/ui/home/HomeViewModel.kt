@@ -1,5 +1,6 @@
 package com.alejandro.mtomobile.ui.home
 
+import com.alejandro.mtomobile.core.database.FieldDao
 import com.alejandro.mtomobile.core.database.MaintenanceOutboxDao
 import com.alejandro.mtomobile.core.database.OutboxDao
 import androidx.lifecycle.ViewModel
@@ -36,14 +37,15 @@ class HomeViewModel @Inject constructor(
     connectivity: ConnectivityMonitor,
     outbox: OutboxDao,
     maintenanceOutbox: MaintenanceOutboxDao,
+    field: FieldDao,
 ) : ViewModel() {
 
     /**
      * Un solo estado para la pantalla, combinado de sus dos fuentes. `WhileSubscribed(5000)`: el callback de
      * red se retira cinco segundos después de dejar de verse la pantalla, y un giro no lo reinicia.
      */
-    val uiState: StateFlow<HomeUiState> = combine(sessions.state, connectivity.isOnline, outbox.count(), maintenanceOutbox.count()) { state, online, production, maintenance ->
-        homeUiState((state as? SessionState.SignedIn)?.session, online).copy(unsynced = production + maintenance)
+    val uiState: StateFlow<HomeUiState> = combine(sessions.state, connectivity.isOnline, outbox.count(), maintenanceOutbox.count(), field.pendingEventCount()) { state, online, production, maintenance, live ->
+        homeUiState((state as? SessionState.SignedIn)?.session, online).copy(unsynced = production + maintenance + live)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), HomeUiState())
 }
 

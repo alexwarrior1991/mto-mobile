@@ -17,7 +17,7 @@ servicios; aquí solo se evita ofrecer lo que va a fallar.
 | 2 | Producción en escritura sin cobertura: crear un parte, quién trabajó, vehículos, avance (elementos y metros de un cantón), material, notas y enviar, con su cola de salida | hecha |
 | 3 | Encargado: aprobar y rechazar partes (también sin cobertura), y el avance por vía con su tira | hecha |
 | 4 | Mantenimiento: mis turnos con sus tareas sin cobertura; iniciar y cerrar el turno; iniciar y completar una tarea, con su checklist, sus defectos y su material; registrar un defecto o una inspección sobre un activo | hecha |
-| 5 | `mto-field`: canal gRPC, desalojo con acuse, posición por kp | pendiente |
+| 5 | `mto-field`: el canal en vivo del corte por gRPC, con la pantalla apagada: mensajes del supervisor, desalojo con acuse, «fuera de vía», kp y cuenta atrás | hecha (sin probar en un dispositivo) |
 | 6 | Distribución y avisos push | pendiente |
 
 ## Stack
@@ -62,6 +62,9 @@ La configuración del entorno son propiedades de Gradle (en la línea de comando
 |---|---|---|
 | `mto.issuerUri` | `http://auth.mto.local:8082/realms/mto` | El realm de Keycloak |
 | `mto.apiBaseUrl` | `http://10.0.2.2:8090` | `mto-gateway` (desde el emulador, `10.0.2.2` es tu máquina) |
+| `mto.fieldHost` | `10.0.2.2` | `mto-field`: es gRPC y no va por el gateway |
+| `mto.fieldPort` | `9094` | su puerto gRPC |
+| `mto.fieldTls` | `false` | `true` donde `mto-field` corre con el perfil `grpc-tls` |
 | `mto.clientId` | `mto-mobile` | El cliente OIDC del realm |
 
 HTTP sin cifrar solo se admite en la variante de depuración.

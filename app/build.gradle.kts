@@ -30,6 +30,10 @@ android {
 
         buildConfigField("String", "ISSUER_URI", "\"${environment("mto.issuerUri", "http://auth.mto.local:8082/realms/mto")}\"")
         buildConfigField("String", "API_BASE_URL", "\"${environment("mto.apiBaseUrl", "http://10.0.2.2:8090")}\"")
+        // mto-field es gRPC y no va por el gateway: su propia dirección. En producción, con TLS.
+        buildConfigField("String", "FIELD_HOST", "\"${environment("mto.fieldHost", "10.0.2.2")}\"")
+        buildConfigField("int", "FIELD_PORT", environment("mto.fieldPort", "9094"))
+        buildConfigField("boolean", "FIELD_TLS", environment("mto.fieldTls", "false"))
         buildConfigField("String", "OIDC_CLIENT_ID", "\"${environment("mto.clientId", "mto-mobile")}\"")
         buildConfigField("String", "REDIRECT_URI", "\"$redirectScheme:/oauth2redirect\"")
         manifestPlaceholders["redirectScheme"] = redirectScheme
@@ -65,6 +69,7 @@ dependencies {
     implementation(project(":core:database"))
     implementation(project(":feature:production"))
     implementation(project(":feature:maintenance"))
+    implementation(project(":feature:field"))
 
     implementation(libs.androidx.activity.compose)
     implementation(libs.androidx.browser)

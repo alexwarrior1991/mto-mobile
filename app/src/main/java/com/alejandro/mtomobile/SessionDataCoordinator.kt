@@ -4,6 +4,7 @@ import com.alejandro.mtomobile.core.auth.SessionManager
 import com.alejandro.mtomobile.core.auth.SessionState
 import com.alejandro.mtomobile.core.common.coroutines.ApplicationScope
 import com.alejandro.mtomobile.core.database.LocalDataOwner
+import com.alejandro.mtomobile.feature.field.data.FieldLink
 import com.alejandro.mtomobile.feature.maintenance.data.MaintenanceSyncScheduler
 import com.alejandro.mtomobile.feature.production.data.ProductionSyncScheduler
 import kotlinx.coroutines.CoroutineScope
@@ -26,6 +27,7 @@ class SessionDataCoordinator @Inject constructor(
     private val owner: LocalDataOwner,
     private val scheduler: ProductionSyncScheduler,
     private val maintenanceScheduler: MaintenanceSyncScheduler,
+    private val fieldLink: FieldLink,
     @param:ApplicationScope private val scope: CoroutineScope,
 ) {
     fun start() {
@@ -46,6 +48,8 @@ class SessionDataCoordinator @Inject constructor(
                         SIGNED_OUT -> {
                             scheduler.cancel()
                             maintenanceScheduler.cancel()
+                            // Quien sale deja el corte: el canal es de su sesión.
+                            fieldLink.leave()
                             owner.clear()
                         }
                         else -> {

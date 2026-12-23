@@ -127,4 +127,5 @@
         <item quantity="one">%1$d open task goes back to its order.</item>
         <item quantity="other">%1$d open tasks go back to their order.</item>
     </plurals>
+    <string name="maintenance_live">Live possession</string>
 </resources>

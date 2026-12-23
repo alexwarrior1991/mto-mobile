@@ -148,7 +148,9 @@ private fun UnsyncedLines(pending: Int, rejected: Int) {
 // ---- un turno
 
 @Composable
-fun ShiftScreen(onBack: () -> Unit, onOpenTask: (String) -> Unit, viewModel: ShiftViewModel = hiltViewModel()) {
+fun ShiftScreen(
+    onBack: () -> Unit, onOpenTask: (String) -> Unit, onOpenLive: ((String, String) -> Unit)? = null, viewModel: ShiftViewModel = hiltViewModel(),
+) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val snackbar = remember { SnackbarHostState() }
     val texts = ruleTexts()
@@ -161,6 +163,7 @@ fun ShiftScreen(onBack: () -> Unit, onOpenTask: (String) -> Unit, viewModel: Shi
                 ShiftUiState.NotFound -> Text(stringResource(R.string.maintenance_shift_not_found), Modifier.align(Alignment.Center).padding(24.dp))
                 is ShiftUiState.Loaded -> ShiftContent(
                     current.shift, onOpenTask, ShiftActions(current.canWrite, viewModel::onStart, viewModel::onClose, viewModel::onDiscard, viewModel::onRetry),
+                    onOpenLive = onOpenLive?.let { open -> { open(current.shift.summary.id, current.shift.summary.code) } },
                 )
             }
         }
@@ -177,7 +180,7 @@ internal data class ShiftActions(
 )
 
 @Composable
-internal fun ShiftContent(shift: ShiftDetail, onOpenTask: (String) -> Unit = {}, actions: ShiftActions = ShiftActions()) {
+internal fun ShiftContent(shift: ShiftDetail, onOpenTask: (String) -> Unit = {}, actions: ShiftActions = ShiftActions(), onOpenLive: (() -> Unit)? = null) {
     var starting by remember { mutableStateOf(false) }
     var closing by remember { mutableStateOf(false) }
     if (starting) {
@@ -213,6 +216,10 @@ internal fun ShiftContent(shift: ShiftDetail, onOpenTask: (String) -> Unit = {},
             // Sin dotación el servicio no lo inicia: se dice aquí en vez de dejar que falle.
             if (!shift.hasCrew) Text(stringResource(R.string.maintenance_rule_no_crew), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
             Button(onClick = { starting = true }, enabled = shift.canStart, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.maintenance_start_shift)) }
+        }
+        // El canal con el supervisor del corte (mto-field), mientras el turno no ha terminado.
+        if (onOpenLive != null && (shift.summary.status == ShiftStatus.PLANNED || shift.summary.status == ShiftStatus.IN_PROGRESS)) {
+            OutlinedButton(onClick = onOpenLive, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.maintenance_live)) }
         }
         if (actions.canWrite && shift.canClose) {
             OutlinedButton(onClick = { closing = true }, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.maintenance_close_shift)) }

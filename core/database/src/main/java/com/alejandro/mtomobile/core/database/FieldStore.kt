@@ -1,0 +1,146 @@
+package com.alejandro.mtomobile.core.database
+
+import androidx.room.Dao
+import androidx.room.Entity
+import androidx.room.Index
+import androidx.room.Insert
+import androidx.room.OnConflictStrategy
+import androidx.room.PrimaryKey
+import androidx.room.Query
+import androidx.room.Transaction
+import androidx.room.Upsert
+import kotlinx.coroutines.flow.Flow
+
+/*
+ * El corte en vivo (mto-field) en el dispositivo: quién es este dispositivo, en qué corte está, las órdenes que
+ * ha recibido y lo que ha contestado. Todo se guarda antes de mandarse, para que un corte de cobertura no pierda
+ * un acuse.
+ */
+
+/** Este dispositivo ante mto-field: su id (una fila, la 1) y la secuencia de su próximo evento, que nunca retrocede. */
+@Entity(tableName = "field_device")
+data class FieldDeviceEntity(@PrimaryKey val id: Int = 1, val deviceId: String, val nextSequence: Long)
+
+/** El corte de un turno en el que está el dispositivo. Como mucho uno [active]. */
+@Entity(tableName = "field_session")
+data class FieldSessionEntity(
+    @PrimaryKey val shiftId: String,
+    val shiftCode: String,
+    val active: Boolean,
+    val possessionId: String? = null,
+    /** Cuándo acaba el corte, en milisegundos del reloj del servidor. */
+    val endsAt: Long? = null,
+    /** Reloj del servidor menos el del dispositivo, para la cuenta atrás. */
+    val clockOffset: Long = 0,
+    /** La última orden aplicada: con ella se reanuda la bajada sin perder ninguna. */
+    val lastCommandSequence: Long = 0,
+    /** El equipo dijo que está fuera de la vía. */
+    val clearOfTrack: Boolean = false,
+)
+
+/** Una orden recibida: un desalojo, un mensaje del supervisor o un cambio de ventana. */
+@Entity(tableName = "field_command", indices = [Index("shiftId")])
+data class FieldCommandEntity(
+    @PrimaryKey val commandId: String,
+    val shiftId: String,
+    val sequence: Long,
+    /** `EVACUATE`, `MESSAGE`, `WINDOW`. */
+    val kind: String,
+    val text: String?,
+    val author: String?,
+    val issuedAt: Long?,
+    /** En un desalojo, para cuándo hay que estar fuera; en un cambio de ventana, el nuevo final. */
+    val deadline: Long?,
+    val requiresAck: Boolean,
+    /** Lo que contestó este dispositivo: `true` acusada, `false` «no puedo». Sin contestar, nada. */
+    val accepted: Boolean? = null,
+)
+
+/** Lo que el dispositivo dice a mto-field: un acuse o un «fuera de vía». Su clave es su secuencia. */
+@Entity(tableName = "field_event", indices = [Index("shiftId")])
+data class FieldEventEntity(
+    @PrimaryKey val sequence: Long,
+    val shiftId: String,
+    /** `ACK`, `CLEAR_OF_TRACK`. */
+    val kind: String,
+    val commandId: String? = null,
+    val accepted: Boolean? = null,
+    val reason: String? = null,
+    val earthingRemoved: Boolean? = null,
+    val occurredAt: Long,
+    /** `PENDING` (el servicio aún no lo tiene), `APPLIED`, `REJECTED`. */
+    val state: String = "PENDING",
+    val resultReason: String? = null,
+)
+
+@Dao
+abstract class FieldDao {
+
+    @Query("SELECT * FROM field_device WHERE id = 1")
+    abstract suspend fun device(): FieldDeviceEntity?
+
+    @Upsert abstract suspend fun saveDevice(device: FieldDeviceEntity)
+
+    /** La secuencia del próximo evento: se toma y se avanza en la misma transacción. */
+    @Transaction
+    open suspend fun takeSequence(newDeviceId: () -> String): Long {
+        val device = device() ?: FieldDeviceEntity(deviceId = newDeviceId(), nextSequence = 1)
+        saveDevice(device.copy(nextSequence = device.nextSequence + 1))
+        return device.nextSequence
+    }
+
+    /** El servicio dice hasta dónde tiene: la secuencia propia nunca queda por debajo (una reinstalación la habría reiniciado). */
+    @Query("UPDATE field_device SET nextSequence = MAX(nextSequence, :applied + 1) WHERE id = 1")
+    abstract suspend fun raiseSequence(applied: Long)
+
+    @Query("SELECT * FROM field_session WHERE active = 1 LIMIT 1")
+    abstract fun activeSession(): Flow<FieldSessionEntity?>
+
+    @Query("SELECT * FROM field_session WHERE shiftId = :shiftId")
+    abstract fun session(shiftId: String): Flow<FieldSessionEntity?>
+
+    @Query("SELECT * FROM field_session WHERE shiftId = :shiftId")
+    abstract suspend fun sessionOnce(shiftId: String): FieldSessionEntity?
+
+    @Upsert abstract suspend fun saveSession(session: FieldSessionEntity)
+
+    @Query("UPDATE field_session SET active = 0")
+    abstract suspend fun deactivateSessions()
+
+    /** Entra en el corte de un turno: es el único activo, y si ya se estuvo en él conserva por dónde iba. */
+    @Transaction
+    open suspend fun activate(shiftId: String, shiftCode: String) {
+        deactivateSessions()
+        saveSession((sessionOnce(shiftId) ?: FieldSessionEntity(shiftId, shiftCode, active = true)).copy(active = true, shiftCode = shiftCode))
+    }
+
+    @Query("SELECT * FROM field_command WHERE shiftId = :shiftId ORDER BY sequence DESC")
+    abstract fun commands(shiftId: String): Flow<List<FieldCommandEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    abstract suspend fun insertCommand(command: FieldCommandEntity)
+
+    @Query("UPDATE field_command SET accepted = :accepted WHERE commandId = :commandId")
+    abstract suspend fun answerCommand(commandId: String, accepted: Boolean)
+
+    @Query("SELECT * FROM field_command WHERE commandId = :commandId")
+    abstract suspend fun command(commandId: String): FieldCommandEntity?
+
+    @Insert abstract suspend fun insertEvent(event: FieldEventEntity)
+
+    @Query("SELECT * FROM field_event WHERE shiftId = :shiftId AND state = 'PENDING' ORDER BY sequence")
+    abstract fun pendingEvents(shiftId: String): Flow<List<FieldEventEntity>>
+
+    @Query("SELECT * FROM field_event WHERE shiftId = :shiftId ORDER BY sequence DESC")
+    abstract fun events(shiftId: String): Flow<List<FieldEventEntity>>
+
+    @Query("UPDATE field_event SET state = :state, resultReason = :reason WHERE sequence = :sequence")
+    abstract suspend fun resolveEvent(sequence: Long, state: String, reason: String?)
+
+    /** Lo que el servicio dice que ya tiene guardado (hasta su marca) deja de estar por subir. */
+    @Query("UPDATE field_event SET state = 'APPLIED' WHERE shiftId = :shiftId AND state = 'PENDING' AND sequence <= :applied")
+    abstract suspend fun markStored(shiftId: String, applied: Long)
+
+    @Query("SELECT COUNT(*) FROM field_event WHERE state = 'PENDING'")
+    abstract fun pendingEventCount(): Flow<Int>
+}

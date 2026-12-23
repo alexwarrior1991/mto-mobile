@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <!-- El aviso de un desalojo tiene que verse y oírse con la aplicación cerrada. -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+
+    <application>
+        <!--
+            Mantiene vivo el canal con el supervisor mientras se está en un corte, con la pantalla apagada: por él
+            llega la orden de desalojo. No es una sincronización de datos (dura la noche entera): uso especial.
+        -->
+        <service
+            android:name=".data.FieldLiveService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Canal de seguridad de un corte de via: recibe la orden de desalojo del supervisor" />
+        </service>
+    </application>
+</manifest>

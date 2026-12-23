@@ -14,6 +14,8 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import com.alejandro.mtomobile.MainViewModel
 import com.alejandro.mtomobile.core.auth.SessionState
+import com.alejandro.mtomobile.feature.field.ui.FieldRoute
+import com.alejandro.mtomobile.feature.field.ui.FieldScreen
 import com.alejandro.mtomobile.feature.maintenance.ui.ShiftRoute
 import com.alejandro.mtomobile.feature.maintenance.ui.ShiftScreen
 import com.alejandro.mtomobile.feature.maintenance.ui.ShiftsRoute
@@ -91,7 +93,13 @@ fun MtoApp(viewModel: MainViewModel) {
                         )
                     }
                     composable<ShiftsRoute> { ShiftsScreen(onBack = navController::popBackStack, onOpenShift = { id -> navController.navigate(ShiftRoute(id)) }) }
-                    composable<ShiftRoute> { ShiftScreen(onBack = navController::popBackStack, onOpenTask = { id -> navController.navigate(TaskRoute(id)) }) }
+                    composable<ShiftRoute> {
+                        ShiftScreen(
+                            onBack = navController::popBackStack, onOpenTask = { id -> navController.navigate(TaskRoute(id)) },
+                            onOpenLive = { id, code -> navController.navigate(FieldRoute(id, code)) },
+                        )
+                    }
+                    composable<FieldRoute> { FieldScreen(onBack = navController::popBackStack) }
                     composable<TaskRoute> { TaskScreen(onBack = navController::popBackStack) }
                     composable<ProgressRoute> {
                         ProgressScreen(onBack = navController::popBackStack, onOpenTrack = { id -> navController.navigate(TrackProgressRoute(id)) })

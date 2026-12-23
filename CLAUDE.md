@@ -51,6 +51,12 @@ Módulos Gradle; las versiones, en `gradle/libs.versions.toml` y en ningún otro
 - `:feature:production` — `remote/` (Retrofit: `ProductionApi`, `ConfigurationApi` y sus DTO), `data/`
   (`ProductionSynchronizer`, `ProductionRepository`, `ProductionSyncWorker` y su planificador), `model/` (lo
   que pintan las pantallas) y `ui/` (la lista de partes y la ficha de uno).
+- `:core:fieldproto` — el contrato gRPC de `mto-field` generado para Android (mensajes «lite» y stubs de
+  corrutinas). Un módulo de JVM a propósito: el plugin de protobuf genera sin depender del de Android.
+  `field_service.proto` es una **copia** del de `mto-field`: un cambio allí se trae aquí. gRPC Kotlin va en la
+  1.4.x porque la 1.5 exige Java 17 y los módulos compilan para 11.
+- `:feature:field` — el corte en vivo: `data/FieldLink` (el canal), `data/FieldAndroid.kt` (el servicio en
+  primer plano, los avisos y el módulo de Hilt) y `ui/` (su pantalla). Sus tablas, en `core/database/FieldStore.kt`.
 - `:feature:maintenance` — lo mismo para `mto-maintenance`: `remote/` (`MaintenanceApi` y sus DTO), `data/`
   (`MaintenanceSynchronizer`, `MaintenanceOutbox`, `MaintenanceRepository`, sus dos `Worker` y su planificador),
   `model/` y `ui/` (turnos, un turno, una tarea). No depende de producción; lo que comparten (`MtoTopBar`,
@@ -170,6 +176,23 @@ añade su `:feature:<módulo>`.
   Iniciar y cerrar un turno se reconcilian como una tarea: el 409 de un reintento, leyendo el turno.
 - **El catálogo del almacén es uno** (`stock_material`, `stock_warehouse`, `StockApi` en `:core:network`): lo
   trae producción a quien la lee y mantenimiento a quien no. El material de una tarea viaja al completarla.
+- **El corte en vivo es un stream para toda la noche** (`FieldLink`, el `TeamChannel` de `mto-field`, directo a su
+  puerto gRPC: no va por el gateway).
+  - Lo que el dispositivo dice (un acuse, «fuera de vía») **se guarda antes de mandarse**, con su secuencia, que
+    nunca retrocede (`field_device.nextSequence`, que el `Welcome` sube si el servicio va por delante). Lo que el
+    servicio no ha confirmado se vuelve a mandar al reanudar; él descarta lo repetido.
+  - Cada orden se guarda **con la marca `lastCommandSequence` en la misma transacción**, y el `Join` de una
+    reanudación la lleva: ninguna orden se pierde ni se repite. Un `EventResult` también toma número.
+  - Un corte de red se reintenta solo, con espera creciente; un corte que aún no está abierto, también. Paran el
+    enlace que el corte se cierre (el stream acaba sin error) y un no del servicio (`TEAM_NOT_ALLOWED`,
+    `DEVICE_NOT_YOURS`, `SUPERSEDED`). `UNAUTHENTICATED` es pedir otro token y volver a entrar.
+  - El motivo de un cierre viaja en los detalles binarios del estado (`google.rpc.ErrorInfo`), que con los
+    mensajes «lite» no se desempaquetan: `FieldLink.reasonOf` lo busca por su nombre. Un motivo nuevo se añade ahí.
+  - El id del dispositivo se crea aquí y se borra con los datos de la persona: otro usuario es otro dispositivo
+    para `mto-field`, que ata cada uno a quien entró primero con él.
+  - Mientras se está en un corte vive `FieldLiveService` (primer plano, uso especial), que solo mantiene el
+    proceso; el trabajo es del enlace. Salir de la sesión sale del corte.
+  - Las tareas no pasan por aquí: se inician y se completan por la API de `mto-maintenance` (su cola de salida).
 - **En mantenimiento solo se ofrece lo que el dispositivo sabe que cabe**: iniciar, una tarea pendiente; completar,
   una abierta con lo que exige medida ya contestado; las dos, con su turno en curso; iniciar el turno, uno
   planificado con su jefe y dos linemen; una inspección, en un turno en curso o cerrado y nunca correcta con un
@@ -193,6 +216,7 @@ Robolectric), `ProductionLayerTest` (producción de punta a punta: Retrofit cont
 base de verdad; se comprueba lo que queda en el dispositivo y lo que se pidió; el gateway simulado se cae,
 pierde la respuesta de una escritura ya aplicada y rechaza, y así se prueba la cola de salida: una vez, en orden,
 con su clave, y lo rechazado con su motivo), `MaintenanceLayerTest` (lo mismo contra un `mto-maintenance`
-simulado, que como el de verdad no repite un inicio ni un completado) y `ViewLayerTest` (lo que
+simulado, que como el de verdad no repite un inicio ni un completado), `FieldLayerTest` (el stub de verdad contra
+un `mto-field` simulado en proceso: órdenes, acuses, cortes de red, reanudación y cada cierre) y `ViewLayerTest` (lo que
 deciden los ViewModel). Todo corre en JVM; las corrutinas, con `runTest` y su planificador. Lo que necesita un dispositivo (el Keystore, la
 Custom Tab) queda detrás de una interfaz con su doble.

@@ -31,11 +31,12 @@ import javax.inject.Singleton
         MaintenanceTaskTypeEntity::class, MaintenanceOperationEntity::class,
         MaintenanceRecordEntity::class,
         MaintenanceTemplateItemEntity::class,
+        FieldDeviceEntity::class, FieldSessionEntity::class, FieldCommandEntity::class, FieldEventEntity::class,
     ],
-    version = 6,
+    version = 7,
     // De la 2 a la 3 solo se añade (dos tablas y una columna): Room la escribe a partir de los dos esquemas.
     autoMigrations = [AutoMigration(from = 2, to = 3), AutoMigration(from = 3, to = 4), AutoMigration(from = 4, to = 5),
-        AutoMigration(from = 5, to = 6)],
+        AutoMigration(from = 5, to = 6), AutoMigration(from = 6, to = 7)],
     exportSchema = true,
 )
 @TypeConverters(Converters::class)
@@ -48,6 +49,7 @@ abstract class MtoDatabase : RoomDatabase() {
     abstract fun progressDao(): ProgressDao
     abstract fun maintenanceDao(): MaintenanceDao
     abstract fun maintenanceOutboxDao(): MaintenanceOutboxDao
+    abstract fun fieldDao(): FieldDao
 }
 
 /**
@@ -94,4 +96,5 @@ object DatabaseModule {
     @Provides fun progressDao(database: MtoDatabase): ProgressDao = database.progressDao()
     @Provides fun maintenanceDao(database: MtoDatabase): MaintenanceDao = database.maintenanceDao()
     @Provides fun maintenanceOutboxDao(database: MtoDatabase): MaintenanceOutboxDao = database.maintenanceOutboxDao()
+    @Provides fun fieldDao(database: MtoDatabase): FieldDao = database.fieldDao()
 }
