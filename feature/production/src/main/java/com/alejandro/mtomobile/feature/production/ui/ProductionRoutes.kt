@@ -8,3 +8,9 @@ data object ReportsRoute
 
 @Serializable
 data class ReportDetailRoute(val reportId: String)
+
+@Serializable
+data object NewReportRoute
+
+@Serializable
+data class AddEntriesRoute(val reportId: String)

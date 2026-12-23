@@ -59,6 +59,8 @@ data class WorkElementEntity(
     val hasFoundation: Boolean,
     val hasAnchorage: Boolean,
     val hasPortal: Boolean,
+    /** Los códigos de anclaje del perfil, tal como llegan: dicen si ahí se ancla la catenaria. */
+    val anchorageCodes: String? = null,
     val rigid: Boolean,
     val enabled: Boolean,
 )
@@ -92,9 +94,15 @@ data class TrackEntity(@PrimaryKey val id: Long, val name: String, val execution
 @Entity(tableName = "execution_package")
 data class ExecutionPackageEntity(@PrimaryKey val id: Long, val name: String)
 
-@Entity(tableName = "daily_report", indices = [Index("reportDate"), Index("teamId")])
+@Entity(tableName = "daily_report", indices = [Index("reportDate"), Index("teamId"), Index("serverId", unique = true)])
 data class DailyReportEntity(
+    /**
+     * El id del parte **en el dispositivo**, que no cambia nunca: el del servicio si el parte vino de él, y
+     * uno propio si se creó aquí sin cobertura. Las pantallas y las demás tablas usan este.
+     */
     @PrimaryKey val id: String,
+    /** El id del parte en mto-production; `null` mientras el parte solo exista en el dispositivo. */
+    val serverId: String?,
     val code: String,
     /** ISO `YYYY-MM-DD`: se ordena como texto. */
     val reportDate: String,
@@ -167,6 +175,8 @@ data class ReportEntryEntity(
     val toKp: BigDecimal?,
     val notes: String?,
     val warning: String?,
+    /** La operación pendiente que creó esta línea en el dispositivo; `null` si la línea viene del servicio. */
+    val pendingOperationId: Long? = null,
 )
 
 @Entity(
@@ -188,6 +198,37 @@ data class ReportMaterialEntity(
     val stockStatus: String?,
     val stockError: String?,
 )
+
+/**
+ * Una escritura hecha en el dispositivo que el servicio aún no tiene: la cola de salida. Se mandan en su
+ * orden dentro de cada parte, cada una con su clave de idempotencia, y se borran al confirmarse.
+ */
+@Entity(
+    tableName = "pending_operation",
+    indices = [Index(REPORT)],
+    foreignKeys = [ForeignKey(DailyReportEntity::class, ["id"], [REPORT], onDelete = ForeignKey.CASCADE)],
+)
+data class PendingOperationEntity(
+    /** Autonumérico: el orden en que se hicieron es el orden en que se mandan. */
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val reportId: String,
+    /** Qué es: `CREATE_REPORT`, `ADD_ENTRIES`… Lo interpreta quien la manda. */
+    val kind: String,
+    /** Lo que se pidió, en JSON: el cuerpo que viajará. */
+    val payload: String,
+    /** La `Idempotency-Key` de la escritura: la misma en cada reintento. */
+    val idempotencyKey: String,
+    /** `PENDING` (por mandar o sin respuesta) o `REJECTED` (el servicio dijo que no: la persona decide). */
+    val state: String = STATE_PENDING,
+    val errorCode: String? = null,
+    val errorMessage: String? = null,
+    val createdAt: Long,
+) {
+    companion object {
+        const val STATE_PENDING = "PENDING"
+        const val STATE_REJECTED = "REJECTED"
+    }
+}
 
 /** Cuándo se trajo por última vez cada cosa, y si la última vez falló. */
 @Entity(tableName = "sync_state")

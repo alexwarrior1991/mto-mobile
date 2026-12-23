@@ -14,7 +14,7 @@ servicios; aquí solo se evita ofrecer lo que va a fallar.
 |---|---|---|
 | 0 | Módulos, tema, entrada con Keycloak, sesión que aguanta sin cobertura, red con errores tipados, CI | hecha |
 | 1 | Producción en lectura: datos de referencia y mis partes, en el dispositivo (Room), con su sincronización | hecha |
-| 2 | Producción en escritura: el parte entero sin cobertura, con su cola de sincronización | pendiente |
+| 2 | Producción en escritura sin cobertura: crear un parte, registrar avance (elementos y metros de un cantón), notas, quitar líneas y enviar, con su cola de salida | hecha (falta el material, las personas y los vehículos de un parte) |
 | 3 | Encargado: aprobar y rechazar, avance de una vía | pendiente |
 | 4 | Mantenimiento: turno, tareas, checklist, defectos, material, inspecciones | pendiente |
 | 5 | `mto-field`: canal gRPC, desalojo con acuse, posición por kp | pendiente |

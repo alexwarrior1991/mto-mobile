@@ -1,5 +1,23 @@
 package com.alejandro.mtomobile.feature.production.data
 
+import com.alejandro.mtomobile.core.auth.Session
+import com.alejandro.mtomobile.core.auth.SessionManager
+import com.alejandro.mtomobile.core.auth.SessionState
+import com.alejandro.mtomobile.core.database.OutboxDao
+import com.alejandro.mtomobile.core.database.PendingOperationEntity
+import com.alejandro.mtomobile.core.database.ReportOutboxCount
+import com.alejandro.mtomobile.feature.production.model.ActivityOption
+import com.alejandro.mtomobile.feature.production.model.ChangeKind
+import com.alejandro.mtomobile.feature.production.model.ElementOption
+import com.alejandro.mtomobile.feature.production.model.PackageOption
+import com.alejandro.mtomobile.feature.production.model.ProgressRules
+import com.alejandro.mtomobile.feature.production.model.SyncProblem
+import com.alejandro.mtomobile.feature.production.model.TeamOption
+import com.alejandro.mtomobile.feature.production.model.TrackOption
+import com.alejandro.mtomobile.feature.production.model.WireRunOption
+import com.alejandro.mtomobile.feature.production.remote.AddEntriesBody
+import com.alejandro.mtomobile.feature.production.remote.CreateReportBody
+import java.math.BigDecimal
 import com.alejandro.mtomobile.core.common.coroutines.ApplicationScope
 import com.alejandro.mtomobile.core.database.DailyReportEntity
 import com.alejandro.mtomobile.core.database.ReferenceDao
@@ -27,6 +45,13 @@ import java.time.LocalDate
 import javax.inject.Inject
 import javax.inject.Singleton
 
+/** Pide que lo escrito salga hacia el servicio en cuanto haya red. */
+fun interface PushRequester {
+    fun requestPush()
+}
+
+private const val SCOPE_WIRE_RUN = "WIRE_RUN"
+
 /**
  * Lo que las pantallas de producción leen. **Siempre de la base del dispositivo**, nunca de la red: con
  * cobertura o sin ella se ve lo mismo, y cuando la sincronización escribe, los Flow emiten solos.
@@ -38,19 +63,109 @@ class ProductionRepository @Inject constructor(
     private val syncStateDao: SyncStateDao,
     private val synchronizer: ProductionSynchronizer,
     @param:ApplicationScope private val applicationScope: CoroutineScope,
+    private val outboxDao: OutboxDao,
+    private val outbox: ProductionOutbox,
+    private val sessions: SessionManager,
+    private val pushRequester: PushRequester,
 ) {
-    val reports: Flow<List<ReportSummary>> = reportDao.reports().map { rows -> rows.map { it.toSummary() } }
+    val reports: Flow<List<ReportSummary>> = combine(reportDao.reports(), outboxDao.countsByReport()) { rows, counts ->
+        val byReport = counts.associateBy { it.reportId }
+        rows.map { it.toSummary(byReport[it.id]) }
+    }
 
     fun report(id: String): Flow<ReportDetail?> = combine(
         reportDao.report(id),
         referenceDao.tracks(),
         referenceDao.executionPackages(),
-    ) { stored, tracks, packages ->
+        outboxDao.operationsOf(id),
+    ) { stored, tracks, packages, operations ->
         stored?.toDetail(
             trackNames = tracks.associate { it.id to it.name },
             packageNames = packages.associate { it.id to it.name },
+            operations = operations,
         )
     }
+
+    private val session: Flow<Session?> = sessions.state.map { (it as? SessionState.SignedIn)?.session }
+
+    /** Si la persona puede escribir partes: sin `production-write` no se le ofrece nada que el servicio vaya a negar. */
+    val canWrite: Flow<Boolean> = session.map { it?.has(ProductionSynchronizer.PRODUCTION_API, "production-write") == true }
+
+    /** Los equipos para los que la persona puede abrir un parte (su ámbito, el del servicio), con sus paquetes. */
+    val teamOptions: Flow<List<TeamOption>> = combine(referenceDao.teams(), referenceDao.executionPackages(), session) { teams, packages, current ->
+        val names = packages.associate { it.id to it.name }
+        ProductionSynchronizer.scopeOf(teams.filter { it.active }, current?.username.orEmpty()).teams.map { team ->
+            TeamOption(
+                id = team.id,
+                label = listOfNotNull(team.code, team.name?.takeIf { it != team.code }).joinToString(" · "),
+                packages = team.executionPackageIds.map { PackageOption(it, names[it] ?: "#$it") },
+            )
+        }
+    }
+
+    val activityOptions: Flow<List<ActivityOption>> = referenceDao.activities().map { rows ->
+        rows.filter { it.active }.map { ActivityOption(it.code, it.name, it.scope == SCOPE_WIRE_RUN) }
+    }
+
+    /** Las vías del paquete en las que hay algo sobre lo que registrar. */
+    fun trackOptions(executionPackageId: Long): Flow<List<TrackOption>> =
+        combine(referenceDao.trackIdsOfPackage(executionPackageId), referenceDao.tracks()) { ids, tracks ->
+            val names = tracks.associate { it.id to it.name }
+            ids.map { TrackOption(it, names[it] ?: "#$it") }.sortedBy { it.label }
+        }
+
+    /**
+     * Los elementos de la vía sobre los que cabe esa actividad: de su tipo, activos, que la admiten
+     * ([ProgressRules.admits]) y que, hasta donde sabe el dispositivo, aún no la tienen hecha.
+     */
+    fun elementOptions(trackId: Long, activityCode: String): Flow<List<ElementOption>> = combine(
+        referenceDao.elementsOfTrack(trackId),
+        referenceDao.activities(),
+        reportDao.elementsDone(activityCode),
+    ) { elements, activities, done ->
+        val activity = activities.firstOrNull { it.code == activityCode } ?: return@combine emptyList()
+        val taken = done.toSet()
+        elements.filter {
+            it.enabled && it.type == activity.scope && it.id !in taken &&
+                ProgressRules.admits(activity.applicability, it.hasFoundation, it.hasAnchorage, it.hasPortal, it.anchorageCodes, it.rigid)
+        }.map { ElementOption(it.id, it.code, it.kp) }
+    }
+
+    /** Los cantones de la vía del sistema de esa actividad. */
+    fun wireRunOptions(trackId: Long, activityCode: String): Flow<List<WireRunOption>> =
+        combine(referenceDao.wireRunsOfTrack(trackId), referenceDao.activities()) { runs, activities ->
+            val activity = activities.firstOrNull { it.code == activityCode } ?: return@combine emptyList()
+            runs.filter { it.enabled && ProgressRules.appliesToWireRun(activity.wireSystems, it.system) }
+                .map { WireRunOption(it.id, it.code, it.startKp, it.endKp, it.lengthM) }
+        }
+
+    /*
+     * Las escrituras: se guardan en el dispositivo (ProductionOutbox) y se pide que salgan. Devuelven en
+     * cuanto están guardadas; con cobertura o sin ella, la pantalla ya las enseña.
+     */
+
+    suspend fun createReport(teamId: String, executionPackageId: Long, date: LocalDate, shift: WorkShift): String =
+        outbox.createReport(CreateReportBody(teamId, date.toString(), shift.name, executionPackageId)).also { pushRequester.requestPush() }
+
+    suspend fun addElementEntries(reportId: String, activityCode: String, elementIds: List<String>, notes: String?) =
+        outbox.addEntries(reportId, AddEntriesBody(activityCode, elementIds = elementIds, notes = notes.clean())).also { pushRequester.requestPush() }
+
+    suspend fun addWireRunEntry(reportId: String, activityCode: String, wireRunId: String, metres: BigDecimal?, fromKp: BigDecimal?, toKp: BigDecimal?, notes: String?) =
+        outbox.addEntries(reportId, AddEntriesBody(activityCode, wireRunId = wireRunId, quantity = metres, notes = notes.clean(), fromKp = fromKp, toKp = toKp))
+            .also { pushRequester.requestPush() }
+
+    suspend fun saveNotes(reportId: String, notes: String?, incidents: String?) = outbox.saveNotes(reportId, notes, incidents).also { pushRequester.requestPush() }
+
+    suspend fun removeEntry(reportId: String, entryId: String) = outbox.removeEntry(reportId, entryId).also { pushRequester.requestPush() }
+
+    suspend fun submit(reportId: String) = outbox.submit(reportId).also { pushRequester.requestPush() }
+
+    /** Descartar deja lo local distinto de lo del servicio: además de subir lo que quede, se vuelve a traer. */
+    suspend fun discard(operationId: Long) = outbox.discard(operationId).also { refresh() }
+
+    suspend fun retry(operationId: Long) = outbox.retry(operationId).also { pushRequester.requestPush() }
+
+    private fun String?.clean() = this?.trim()?.takeIf(String::isNotEmpty)
 
     val syncStatus: Flow<SyncStatus> = combine(
         synchronizer.running,
@@ -75,7 +190,9 @@ class ProductionRepository @Inject constructor(
     }
 }
 
-internal fun DailyReportEntity.toSummary() = ReportSummary(
+internal fun DailyReportEntity.toSummary(outbox: ReportOutboxCount? = null) = ReportSummary(
+    pending = outbox?.pending ?: 0,
+    rejected = outbox?.rejected ?: 0,
     id = id,
     code = code,
     date = runCatching { LocalDate.parse(reportDate) }.getOrNull(),
@@ -87,11 +204,28 @@ internal fun DailyReportEntity.toSummary() = ReportSummary(
     personHours = personHours,
 )
 
-internal fun ReportWithDetail.toDetail(trackNames: Map<Long, String>, packageNames: Map<Long, String>): ReportDetail {
+internal fun ReportWithDetail.toDetail(
+    trackNames: Map<Long, String>,
+    packageNames: Map<Long, String>,
+    operations: List<PendingOperationEntity> = emptyList(),
+): ReportDetail {
+    val submitting = operations.any { it.kind == OperationKind.SUBMIT }
     // Lo que no se sabe nombrar se dice por su id, como en las otras dos aplicaciones.
     fun track(id: Long?) = id?.let { trackNames[it] ?: "#$it" }
     return ReportDetail(
-        summary = report.toSummary(),
+        summary = report.toSummary(
+            ReportOutboxCount(
+                report.id,
+                pending = operations.count { it.state == PendingOperationEntity.STATE_PENDING },
+                rejected = operations.count { it.state == PendingOperationEntity.STATE_REJECTED },
+            ),
+        ),
+        executionPackageId = report.executionPackageId,
+        editable = report.status == ProductionOutbox.STATUS_DRAFT && !submitting,
+        submitting = submitting && report.status == ProductionOutbox.STATUS_DRAFT,
+        problems = operations.filter { it.state == PendingOperationEntity.STATE_REJECTED }.map {
+            SyncProblem(it.id, ChangeKind.entries.firstOrNull { kind -> kind.name == it.kind } ?: ChangeKind.UNKNOWN, it.errorCode, it.errorMessage)
+        },
         packageLabel = report.executionPackageId?.let { packageNames[it] ?: "#$it" },
         notes = report.notes,
         incidents = report.incidents,
@@ -117,6 +251,7 @@ internal fun ReportWithDetail.toDetail(trackNames: Map<Long, String>, packageNam
                 inMetres = it.unit == "METRE",
                 warning = it.warning,
                 notes = it.notes,
+                pending = it.pendingOperationId != null,
             )
         },
         materials = materials.sortedBy { it.position }.map { m ->

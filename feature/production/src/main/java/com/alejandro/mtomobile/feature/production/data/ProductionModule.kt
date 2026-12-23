@@ -20,4 +20,7 @@ object ProductionModule {
     @Provides
     @Singleton
     fun configurationApi(retrofit: Retrofit): ConfigurationApi = retrofit.create(ConfigurationApi::class.java)
+
+    @Provides
+    fun pushRequester(scheduler: ProductionSyncScheduler): PushRequester = scheduler
 }

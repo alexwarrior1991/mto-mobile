@@ -17,6 +17,7 @@ import com.alejandro.mtomobile.feature.production.remote.ActivityDto
 import com.alejandro.mtomobile.feature.production.remote.ElementDto
 import com.alejandro.mtomobile.feature.production.remote.FleetVehicleDto
 import com.alejandro.mtomobile.feature.production.remote.ReportDto
+import com.alejandro.mtomobile.feature.production.remote.ReportEntryDto
 import com.alejandro.mtomobile.feature.production.remote.ReportSummaryDto
 import com.alejandro.mtomobile.feature.production.remote.TeamDto
 import com.alejandro.mtomobile.feature.production.remote.TeamPersonDto
@@ -46,7 +47,7 @@ internal fun TeamDto.toEntity(): TeamEntity {
 internal fun ActivityDto.toEntity() = ActivityEntity(code, name, sortOrder, scope, applicability, unit, stage, wireSystems, active)
 
 internal fun ElementDto.toEntity() = WorkElementEntity(
-    id, type, code, trackId, executionPackageId, kp, orderInTrack, hasFoundation, hasAnchorage, hasPortal, rigid, enabled,
+    id, type, code, trackId, executionPackageId, kp, orderInTrack, hasFoundation, hasAnchorage, hasPortal, anchorageCodes, rigid, enabled,
 )
 
 internal fun WireRunDto.toEntity() = WireRunEntity(id, code, trackId, executionPackageId, startKp, endKp, lengthM, system, enabled)
@@ -54,35 +55,36 @@ internal fun WireRunDto.toEntity() = WireRunEntity(id, code, trackId, executionP
 internal fun FleetVehicleDto.toEntity() = FleetVehicleEntity(id, code, name, typeName, active)
 
 internal fun ReportSummaryDto.toEntity() = DailyReportEntity(
-    id = id, code = code, reportDate = reportDate, shift = shift, status = status, teamId = teamId, teamCode = teamCode,
+    id = id, serverId = id, code = code, reportDate = reportDate, shift = shift, status = status, teamId = teamId, teamCode = teamCode,
     teamName = teamName, executionPackageId = executionPackageId, notes = null, incidents = null, personHours = personHours,
     entryCount = entries, peopleCount = people, rejectionReason = null, submittedBy = null, approvedBy = null,
     version = version, detailVersion = null,
 )
 
-internal fun ReportDto.toEntities() = ReportWithDetail(
+/** El parte del servicio, guardado con el id que tiene en el dispositivo ([localId]; el del servicio si vino de él). */
+internal fun ReportDto.toEntities(localId: String = id) = ReportWithDetail(
     report = DailyReportEntity(
-        id = id, code = code, reportDate = reportDate, shift = shift, status = status, teamId = teamId, teamCode = teamCode,
+        id = localId, serverId = id, code = code, reportDate = reportDate, shift = shift, status = status, teamId = teamId, teamCode = teamCode,
         teamName = teamName, executionPackageId = executionPackageId, notes = notes, incidents = incidents,
         personHours = personHours, entryCount = entries.size, peopleCount = people.size, rejectionReason = rejectionReason,
         submittedBy = submittedBy, approvedBy = approvedBy, version = version, detailVersion = version,
     ),
-    people = people.map { ReportPersonEntity(id, it.personId, it.code, it.fullName, it.username, it.role, it.hours) },
-    vehicles = vehicles.map { ReportVehicleEntity(id, it.vehicleId, it.code, it.name) },
-    entries = entries.mapIndexed { index, it ->
-        ReportEntryEntity(
-            id = it.id, reportId = id, position = index, activityCode = it.activityCode, activityName = it.activityName,
-            unit = it.unit, elementId = it.element?.id, elementType = it.element?.type, elementCode = it.element?.code,
-            elementKp = it.element?.kp, wireRunId = it.wireRun?.id, wireRunCode = it.wireRun?.code,
-            trackId = it.element?.trackId ?: it.wireRun?.trackId, quantity = it.quantity, fromKp = it.fromKp, toKp = it.toKp,
-            notes = it.notes, warning = it.warning,
-        )
-    },
+    people = people.map { ReportPersonEntity(localId, it.personId, it.code, it.fullName, it.username, it.role, it.hours) },
+    vehicles = vehicles.map { ReportVehicleEntity(localId, it.vehicleId, it.code, it.name) },
+    entries = entries.mapIndexed { index, it -> it.toEntity(localId, index) },
     materials = materials.mapIndexed { index, it ->
         ReportMaterialEntity(
-            id = it.id, reportId = id, position = index, materialId = it.materialId, materialCode = it.materialCode,
+            id = it.id, reportId = localId, position = index, materialId = it.materialId, materialCode = it.materialCode,
             materialName = it.materialName, unitOfMeasure = it.unitOfMeasure, warehouseId = it.warehouseId,
             quantity = it.quantity, notes = it.notes, stockStatus = it.stockStatus, stockError = it.stockError,
         )
     },
+)
+
+internal fun ReportEntryDto.toEntity(reportId: String, position: Int) = ReportEntryEntity(
+    id = id, reportId = reportId, position = position, activityCode = activityCode, activityName = activityName,
+    unit = unit, elementId = element?.id, elementType = element?.type, elementCode = element?.code,
+    elementKp = element?.kp, wireRunId = wireRun?.id, wireRunCode = wireRun?.code,
+    trackId = element?.trackId ?: wireRun?.trackId, quantity = quantity, fromKp = fromKp, toKp = toKp,
+    notes = notes, warning = warning,
 )

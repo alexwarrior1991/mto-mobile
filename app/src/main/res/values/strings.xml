@@ -22,4 +22,11 @@
     <string name="home_coming_soon">Available in the next version</string>
     <string name="home_sign_out">Sign out</string>
     <string name="loading">Loading…</string>
+    <string name="home_sign_out_unsynced_title">There are unsynced changes</string>
+    <string name="home_sign_out_anyway">Sign out and lose them</string>
+    <string name="home_stay">Stay</string>
+    <plurals name="home_sign_out_unsynced_text">
+        <item quantity="one">%1$d change made on this device has not reached the service yet. Signing out loses it.</item>
+        <item quantity="other">%1$d changes made on this device have not reached the service yet. Signing out loses them.</item>
+    </plurals>
 </resources>

@@ -43,9 +43,24 @@ class ProductionSyncWorker @AssistedInject constructor(
     }
 }
 
+/** Sube lo escrito en el dispositivo, sin traer nada: lo que corre tras cada cambio. */
+@HiltWorker
+class ProductionPushWorker @AssistedInject constructor(
+    @Assisted context: Context,
+    @Assisted parameters: WorkerParameters,
+    private val outbox: ProductionOutbox,
+) : CoroutineWorker(context, parameters) {
+
+    override suspend fun doWork(): Result = when (outbox.push()) {
+        PushOutcome.DONE, PushOutcome.SIGNED_OUT -> Result.success()
+        // Sin respuesta: el sistema lo reintenta con su espera creciente cuando vuelva a haber red.
+        PushOutcome.OFFLINE -> Result.retry()
+    }
+}
+
 /** Cuándo se sincroniza: al entrar, y después cada pocas horas mientras haya red. */
 @Singleton
-class ProductionSyncScheduler @Inject constructor(@param:ApplicationContext private val context: Context) {
+class ProductionSyncScheduler @Inject constructor(@param:ApplicationContext private val context: Context) : PushRequester {
 
     private val onlyWithNetwork = Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()
 
@@ -67,15 +82,32 @@ class ProductionSyncScheduler @Inject constructor(@param:ApplicationContext priv
         )
     }
 
+    /**
+     * Tras cada cambio hecho en el dispositivo. Espera a que haya red, y si ya hay una subida en marcha
+     * se pone detrás de ella: la que corre pudo pasar ya por el parte que se acaba de tocar.
+     */
+    override fun requestPush() {
+        WorkManager.getInstance(context).enqueueUniqueWork(
+            PUSH,
+            ExistingWorkPolicy.APPEND_OR_REPLACE,
+            OneTimeWorkRequestBuilder<ProductionPushWorker>()
+                .setConstraints(onlyWithNetwork)
+                .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
+                .build(),
+        )
+    }
+
     /** Al salir: nadie dentro, nada que traer. */
     fun cancel() {
         val workManager = WorkManager.getInstance(context)
         workManager.cancelUniqueWork(NOW)
+        workManager.cancelUniqueWork(PUSH)
         workManager.cancelUniqueWork(PERIODIC)
     }
 
     private companion object {
         const val NOW = "production-sync"
+        const val PUSH = "production-push"
         const val PERIODIC = "production-sync-periodic"
         const val PERIOD_HOURS = 4L
     }

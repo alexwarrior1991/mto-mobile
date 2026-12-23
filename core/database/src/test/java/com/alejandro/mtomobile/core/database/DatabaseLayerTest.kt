@@ -54,7 +54,7 @@ class DatabaseLayerTest {
     @Test
     fun theElementsOfATrackComeInTheirPhysicalOrder() = runTest {
         fun element(id: String, order: Int?, kp: String, track: Long = 7) =
-            WorkElementEntity(id, "PROFILE", id, track, 4, BigDecimal(kp), order, false, false, false, false, true)
+            WorkElementEntity(id, "PROFILE", id, track, 4, BigDecimal(kp), order, false, false, false, rigid = false, enabled = true)
         database.referenceDao().replaceElements(
             listOf(element("c", 3, "17525.5"), element("a", 1, "900"), element("b", 2, "10000"), element("otra", 1, "1", track = 8)),
         )
@@ -86,6 +86,42 @@ class DatabaseLayerTest {
         assertEquals(3L, stored.detailVersion)
         // Sus líneas siguen ahí hasta que llegue el detalle nuevo: sin cobertura se ve lo último que se tuvo.
         assertEquals(1, reports.report("r-1").first()!!.entries.size)
+    }
+
+    @Test
+    fun aReportWithSomethingUnsyncedIsNeitherReplacedNorRemovedAndALocalOneKeepsItsId() = runTest {
+        val reports = database.reportDao()
+        reports.replaceDetail(detail("r-1", version = 1))
+        reports.replaceDetail(detail("r-2", version = 1))
+        // Un parte creado aquí: su id es del dispositivo, y el del servicio llega después.
+        reports.upsertReports(listOf(summary("local-1", "2026-12-21", version = 0).copy(serverId = null, code = "")))
+        database.outboxDao().insert(PendingOperationEntity(reportId = "r-1", kind = "SAVE_NOTES", payload = "{}", idempotencyKey = "k-1", createdAt = 1))
+        database.outboxDao().insert(PendingOperationEntity(reportId = "local-1", kind = "CREATE_REPORT", payload = "{}", idempotencyKey = "k-2", createdAt = 2))
+        val unsynced = database.outboxDao().reportsWithOperations().toSet()
+        assertEquals(setOf("r-1", "local-1"), unsynced)
+
+        // El servicio ya no lista ninguno de los dos primeros, y trae el r-1 cambiado... que aquí tiene algo sin subir.
+        reports.replaceSummaries(listOf(summary("r-1", "2026-12-22", version = 9).copy(notes = "del servicio")), keep = unsynced)
+
+        val stored = reports.storedVersions().associateBy { it.id }
+        assertEquals(setOf("r-1", "local-1"), stored.keys)
+        assertEquals(1L, stored.getValue("r-1").version)
+        assertNull(stored.getValue("local-1").serverId)
+
+        // Creado en el servicio, el parte local se liga a su id de allí; desde entonces la lista lo reconoce por él.
+        reports.bindToServer("local-1", serverId = "srv-7", code = "PR-000007", version = 1)
+        database.outboxDao().delete(database.outboxDao().operationsOfOnce("local-1").single().id)
+        reports.replaceSummaries(listOf(summary("srv-7", "2026-12-21", version = 2)), keep = setOf("r-1"))
+        val bound = reports.storedVersions().single { it.serverId == "srv-7" }
+        assertEquals("local-1", bound.id)
+        assertEquals(2L, bound.version)
+
+        // La cola cuenta por parte, y se va con su parte.
+        database.outboxDao().markRejected(database.outboxDao().operationsOfOnce("r-1").single().id, "CON-001", "Otra persona guardó antes")
+        assertEquals(listOf(ReportOutboxCount("r-1", pending = 0, rejected = 1)), database.outboxDao().countsByReport().first())
+        assertTrue(database.outboxDao().reportsWithPending().isEmpty())
+        reports.deleteReport("r-1")
+        assertEquals(0, database.outboxDao().count().first())
     }
 
     @Test
@@ -143,7 +179,7 @@ class DatabaseLayerTest {
     }
 
     private fun summary(id: String, date: String, version: Long) = DailyReportEntity(
-        id = id, code = "PR-$id", reportDate = date, shift = "DAY", status = "DRAFT", teamId = "t-1", teamCode = "C1", teamName = null,
+        id = id, serverId = id, code = "PR-$id", reportDate = date, shift = "DAY", status = "DRAFT", teamId = "t-1", teamCode = "C1", teamName = null,
         executionPackageId = 4, notes = null, incidents = null, personHours = null, entryCount = 1, peopleCount = 1,
         rejectionReason = null, submittedBy = null, approvedBy = null, version = version, detailVersion = null,
     )

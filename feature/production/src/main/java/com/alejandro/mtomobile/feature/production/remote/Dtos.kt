@@ -89,6 +89,7 @@ data class ElementDto(
     val hasFoundation: Boolean = false,
     val hasAnchorage: Boolean = false,
     val hasPortal: Boolean = false,
+    val anchorageCodes: String? = null,
     val rigid: Boolean = false,
     val enabled: Boolean = true,
 )
@@ -202,3 +203,27 @@ data class ReportDto(
 /** Una vía o un paquete de mto-configuration: aquí solo interesa cómo se llama. */
 @Serializable
 data class NamedDto(val id: Long, val name: String? = null, val executionPackageId: Long? = null)
+
+/* Lo que se manda. Son también lo que guarda la cola de salida: el cuerpo no cambia entre reintentos. */
+
+@Serializable
+data class CreateReportBody(
+    val teamId: String,
+    val reportDate: String,
+    val shift: String,
+    val executionPackageId: Long,
+    val notes: String? = null,
+    val incidents: String? = null,
+)
+
+/** Una actividad sobre varios elementos (una unidad cada uno), o unos metros sobre un cantón, con su tramo si se dice. */
+@Serializable
+data class AddEntriesBody(
+    val activityCode: String,
+    val elementIds: List<String>? = null,
+    val wireRunId: String? = null,
+    val quantity: Decimal? = null,
+    val notes: String? = null,
+    val fromKp: Decimal? = null,
+    val toKp: Decimal? = null,
+)

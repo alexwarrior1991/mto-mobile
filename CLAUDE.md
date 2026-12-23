@@ -103,7 +103,38 @@ añade su `:feature:<módulo>`.
   `BigDecimal` en memoria y texto en la base. Una cantidad es `numeric(19,6)` y un `Double` guarda 15 cifras.
 - **Los datos del dispositivo son de una persona** (`LocalDataOwner`): salir los borra, y si entra otra,
   también. Una sesión caducada no borra nada: la persona no ha salido.
-- **Un cambio de esquema es una versión nueva de la base con su migración**, y su JSON en `schemas/`.
+- **Un cambio de esquema es una versión nueva de la base con su migración**, y su JSON en `schemas/`. La 1 solo
+  guardaba copias del servicio y se tira al pasar a la 2 (`fallbackToDestructiveMigrationFrom(1)`); desde la 2 hay
+  trabajo sin sincronizar, y una migración destructiva lo perdería.
+- **Lo que se escribe se guarda primero en el dispositivo y después sale** (`ProductionOutbox`). Cada acción cambia
+  lo que se ve y apunta una operación en `pending_operation`, las dos cosas en una transacción de Room: la pantalla
+  responde igual con cobertura que sin ella, y nada se pierde si la aplicación se cierra.
+  - **Un parte tiene dos ids**: `id`, el del dispositivo, que no cambia nunca y es el que usan las pantallas y las
+    demás tablas, y `serverId`, el de `mto-production` (`null` mientras solo exista aquí). La lista del servicio
+    reconoce un parte por su `serverId`.
+  - **La cola sale en su orden dentro de cada parte**, una pasada a la vez (`Mutex`), y lo que no se puede repetir
+    sin duplicar (crear un parte, registrar avance) lleva su `Idempotency-Key`, que nace con la operación y es la
+    misma en cada intento. Una escritura nueva de ese tipo la lleva también, en la app y en el servicio.
+  - **Sin respuesta, la operación se queda y la pasada para** (`ApiException.Unreachable`, `Unanswered`,
+    `Unavailable`, 429). **Un no del servicio no se pierde ni se reintenta solo**: queda `REJECTED` con su código y
+    su motivo, y la persona la descarta o la reintenta. Lo demás del parte sigue; un parte con algo rechazado no se
+    envía, y uno que el servicio no dejó crear no manda nada más.
+  - **«Ya está hecho» no es un rechazo**: quitar una línea que no existe (404), o enviar un parte que ya no es un
+    borrador (409, comprobado leyéndolo), es la respuesta perdida de un intento anterior.
+  - **Lo que nunca salió se deshace sin viajar**: quitar una línea pendiente la saca de su operación, y las notas de
+    un parte aún sin crear nacen con él. Pero **una operación en el aire no se toca** (`inFlight`, que se fija y se
+    lee dentro de una transacción de escritura): quien la quiere cambiar apunta otra, o se le dice que espere.
+  - **Primero sube, después baja**, y la sincronización no pisa ni borra un parte con algo en la cola
+    (`replaceSummaries(keep)`). Con la cola de un parte vacía, lo pintado de memoria se sustituye por lo que guardó
+    el servicio; descartar un cambio marca el parte para volver a traerlo (`markStale`).
+  - **Tras cada cambio se pide una subida** (`PushRequester` → `ProductionPushWorker`, WorkManager con red y
+    `APPEND_OR_REPLACE`: detrás de la que esté corriendo). Los tests ponen el suyo.
+  - **Cerrar sesión con algo en la cola se pregunta antes** (borra lo del dispositivo). Una sesión caducada no borra
+    nada.
+- **Las reglas del servicio se copian solo para no ofrecer lo que va a rechazar** (`ProgressRules`: qué elemento
+  admite una actividad, `WorkElement.admits`; dónde se ancla la catenaria; a qué tramos aplica una actividad de
+  tendido; un parte por equipo, fecha y turno), porque sin cobertura no se le puede preguntar. Decide el servicio:
+  una regla nueva allí se copia aquí, y lo que aun así no valga vuelve rechazado con su motivo.
 - **Todo texto de pantalla es un recurso**, en `values` (inglés) y `values-es`. Un idioma nuevo va también
   a `locales_config.xml` y a `localeFilters`.
 - **Solo licencias libres** (Apache-2.0, MIT, BSD, y OFL-1.1 para la fuente).
@@ -114,6 +145,8 @@ Una clase por capa; se añaden casos, no clases: `AuthLayerTest` (PKCE, los clai
 Keycloak simulado con MockWebServer y el gestor de sesión con dobles), `NetworkLayerTest` (la cadena de
 interceptores real contra un gateway simulado), `DatabaseLayerTest` (los DAO contra SQLite de verdad, con
 Robolectric), `ProductionLayerTest` (producción de punta a punta: Retrofit contra un gateway simulado y la
-base de verdad; se comprueba lo que queda en el dispositivo y lo que se pidió) y `ViewLayerTest` (lo que
+base de verdad; se comprueba lo que queda en el dispositivo y lo que se pidió; el gateway simulado se cae,
+pierde la respuesta de una escritura ya aplicada y rechaza, y así se prueba la cola de salida: una vez, en orden,
+con su clave, y lo rechazado con su motivo) y `ViewLayerTest` (lo que
 deciden los ViewModel). Todo corre en JVM; las corrutinas, con `runTest` y su planificador. Lo que necesita un dispositivo (el Keystore, la
 Custom Tab) queda detrás de una interfaz con su doble.

@@ -5,6 +5,7 @@ import com.alejandro.mtomobile.core.auth.SessionManager
 import com.alejandro.mtomobile.core.auth.SessionState
 import com.alejandro.mtomobile.core.database.ExecutionPackageEntity
 import com.alejandro.mtomobile.core.database.LocalDataOwner
+import com.alejandro.mtomobile.core.database.OutboxDao
 import com.alejandro.mtomobile.core.database.ReferenceDao
 import com.alejandro.mtomobile.core.database.ReportDao
 import com.alejandro.mtomobile.core.database.SyncStateDao
@@ -65,6 +66,8 @@ internal data class Scope(val teams: List<TeamEntity>, val limited: Boolean)
  * - **Lo independiente va a la vez** (`async`), y el detalle de los partes, de cuatro en cuatro
  *   (`Semaphore`): más sería ocupar el pool del servicio desde un móvil.
  * - **Solo se pide el detalle de lo que cambió**: la lista trae la `version` de cada parte.
+ * - **Primero sube, después baja**: la cola de salida ([ProductionOutbox]) se vacía antes de traer nada, y
+ *   un parte con algo sin sincronizar no se pisa.
  * - **Cada cosa se guarda en su transacción, entera o nada**; una pasada cortada a medias deja lo de antes.
  */
 @Singleton
@@ -77,6 +80,8 @@ class ProductionSynchronizer @Inject constructor(
     private val owner: LocalDataOwner,
     private val sessions: SessionManager,
     private val clock: Clock,
+    private val outbox: ProductionOutbox,
+    private val outboxDao: OutboxDao,
 ) {
     private val mutex = Mutex()
 
@@ -90,6 +95,12 @@ class ProductionSynchronizer @Inject constructor(
         _running.value = true
         try {
             owner.claim(session.userId)
+            // Primero sube lo escrito aquí, después baja: así lo que se trae ya lo incluye.
+            when (outbox.push()) {
+                PushOutcome.SIGNED_OUT -> return@withLock SyncOutcome.SignedOut
+                PushOutcome.OFFLINE -> return@withLock SyncOutcome.Offline
+                PushOutcome.DONE -> Unit
+            }
             pull(session)
             syncStateDao.save(SyncStateEntity(RESOURCE, lastSyncedAt = clock.millis(), lastError = null))
             SyncOutcome.Success
@@ -134,15 +145,18 @@ class ProductionSynchronizer @Inject constructor(
         } else {
             allPages { page -> api.reports(null, from, page, PAGE_SIZE) }
         }
-        reportDao.replaceSummaries(summaries.map { it.toEntity() })
+        // Un parte con algo sin sincronizar (por mandar, o rechazado) no se pisa con lo del servicio: lo
+        // que la persona escribió sigue a la vista hasta que salga o lo descarte.
+        val unsynced = outboxDao.reportsWithOperations().toSet()
+        reportDao.replaceSummaries(summaries.map { it.toEntity() }, keep = unsynced)
 
-        val stale = reportDao.storedVersions().filter { it.detailVersion != it.version }
+        val stale = reportDao.storedVersions().filter { it.serverId != null && it.id !in unsynced && it.detailVersion != it.version }
         val permits = Semaphore(DETAIL_PARALLELISM)
         stale.map { stored ->
             async {
                 permits.withPermit {
                     try {
-                        reportDao.replaceDetail(api.report(stored.id).toEntities())
+                        reportDao.replaceDetail(api.report(stored.serverId!!).toEntities(localId = stored.id))
                     } catch (_: ApiException.NotFound) {
                         // Un borrador borrado entre la lista y su detalle: la siguiente pasada lo quita.
                     }

@@ -1,8 +1,12 @@
 package com.alejandro.mtomobile.feature.production.remote
 
 import kotlinx.serialization.json.JsonObject
+import okhttp3.RequestBody
 import retrofit2.http.Body
+import retrofit2.http.DELETE
 import retrofit2.http.GET
+import retrofit2.http.Header
+import retrofit2.http.PATCH
 import retrofit2.http.POST
 import retrofit2.http.Path
 import retrofit2.http.Query
@@ -46,6 +50,31 @@ interface ProductionApi {
 
     @GET("api/production/daily-reports/{id}")
     suspend fun report(@Path("id") id: String): ReportDto
+
+    /*
+     * Las escrituras. Las tres que no se pueden repetir sin duplicar llevan su `Idempotency-Key`, la misma
+     * en cada reintento: si la respuesta se perdió, el servicio devuelve lo que ya hizo.
+     */
+
+    @POST("api/production/daily-reports")
+    suspend fun createReport(@Header(IDEMPOTENCY_KEY) key: String, @Body body: CreateReportBody): ReportDto
+
+    @POST("api/production/daily-reports/{id}/entries")
+    suspend fun addEntries(@Path("id") id: String, @Header(IDEMPOTENCY_KEY) key: String, @Body body: AddEntriesBody): List<ReportEntryDto>
+
+    /** `application/merge-patch+json` con la versión leída: el cuerpo lo arma quien llama, porque un `null` aquí sí viaja (vacía). */
+    @PATCH("api/production/daily-reports/{id}")
+    suspend fun patchReport(@Path("id") id: String, @Body body: RequestBody): ReportDto
+
+    @DELETE("api/production/daily-reports/{id}/entries/{entryId}")
+    suspend fun deleteEntry(@Path("id") id: String, @Path("entryId") entryId: String)
+
+    @POST("api/production/daily-reports/{id}/submit")
+    suspend fun submit(@Path("id") id: String): ReportDto
+
+    companion object {
+        const val IDEMPOTENCY_KEY = "Idempotency-Key"
+    }
 }
 
 /** Los nombres de las vías y de los paquetes, que son de mto-configuration (`config-read`). */

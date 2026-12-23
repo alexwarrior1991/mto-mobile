@@ -22,4 +22,12 @@
     <string name="home_coming_soon">Disponible en la próxima versión</string>
     <string name="home_sign_out">Salir</string>
     <string name="loading">Cargando…</string>
+    <string name="home_sign_out_unsynced_title">Hay cambios sin sincronizar</string>
+    <string name="home_sign_out_anyway">Salir y perderlos</string>
+    <string name="home_stay">Quedarme</string>
+    <plurals name="home_sign_out_unsynced_text">
+        <item quantity="one">%1$d cambio hecho en este dispositivo aún no ha llegado al servicio. Si cierras sesión se pierde.</item>
+        <item quantity="many">%1$d cambios hechos en este dispositivo aún no han llegado al servicio. Si cierras sesión se pierden.</item>
+        <item quantity="other">%1$d cambios hechos en este dispositivo aún no han llegado al servicio. Si cierras sesión se pierden.</item>
+    </plurals>
 </resources>

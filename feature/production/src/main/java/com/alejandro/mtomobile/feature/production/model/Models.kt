@@ -48,6 +48,10 @@ data class ReportSummary(
     val entryCount: Int,
     val peopleCount: Int,
     val personHours: BigDecimal?,
+    /** Cambios hechos aquí que el servicio aún no tiene. */
+    val pending: Int = 0,
+    /** Cambios que el servicio rechazó y esperan a que la persona decida. */
+    val rejected: Int = 0,
 )
 
 data class ReportPerson(val name: String, val role: PersonRole, val hours: BigDecimal?)
@@ -62,6 +66,8 @@ data class ReportEntry(
     val inMetres: Boolean,
     val warning: String?,
     val notes: String?,
+    /** La línea solo existe en el dispositivo todavía. */
+    val pending: Boolean = false,
 )
 
 sealed interface EntryTarget {
@@ -84,7 +90,32 @@ data class ReportDetail(
     val vehicles: List<String>,
     val entries: List<ReportEntry>,
     val materials: List<ReportMaterial>,
+    val executionPackageId: Long? = null,
+    /** Un borrador que aún no se ha mandado enviar: se puede escribir en él. */
+    val editable: Boolean = false,
+    /** Se ha pedido enviarlo y el envío aún no ha llegado al servicio. */
+    val submitting: Boolean = false,
+    /** Lo que el servicio rechazó, con su motivo. */
+    val problems: List<SyncProblem> = emptyList(),
 )
+
+/** Qué se intentó: lo que la pantalla sabe decir de una operación de la cola. */
+enum class ChangeKind { CREATE_REPORT, ADD_ENTRIES, SAVE_NOTES, DELETE_ENTRY, SUBMIT, UNKNOWN }
+
+/** Un cambio que el servicio rechazó: su código (`PRG-001`, `RPT-001`, `SCP-403`…) y lo que dijo. */
+data class SyncProblem(val operationId: Long, val kind: ChangeKind, val code: String?, val message: String?)
+
+data class PackageOption(val id: Long, val label: String)
+
+data class TeamOption(val id: String, val label: String, val packages: List<PackageOption>)
+
+data class ActivityOption(val code: String, val name: String, val onWireRuns: Boolean)
+
+data class TrackOption(val id: Long, val label: String)
+
+data class ElementOption(val id: String, val code: String, val kp: BigDecimal?)
+
+data class WireRunOption(val id: String, val code: String, val startKp: BigDecimal?, val endKp: BigDecimal?, val lengthM: BigDecimal?)
 
 /** Qué hay en el dispositivo y de cuándo es. */
 data class SyncStatus(

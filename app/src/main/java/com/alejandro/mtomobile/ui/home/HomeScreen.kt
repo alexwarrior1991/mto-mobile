@@ -18,7 +18,12 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.material3.AlertDialog
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.tooling.preview.Preview
@@ -37,11 +42,22 @@ fun HomeScreen(onSignOut: () -> Unit, onOpenProduction: () -> Unit, viewModel: H
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun HomeContent(state: HomeUiState, onSignOut: () -> Unit, onOpenProduction: () -> Unit) {
+    // Cerrar sesión borra lo guardado en el dispositivo: con cambios sin sincronizar se pregunta antes.
+    var confirmSignOut by remember { mutableStateOf(false) }
+    if (confirmSignOut) {
+        AlertDialog(
+            onDismissRequest = { confirmSignOut = false },
+            title = { Text(stringResource(R.string.home_sign_out_unsynced_title)) },
+            text = { Text(pluralStringResource(R.plurals.home_sign_out_unsynced_text, state.unsynced, state.unsynced)) },
+            confirmButton = { TextButton(onClick = { confirmSignOut = false; onSignOut() }) { Text(stringResource(R.string.home_sign_out_anyway)) } },
+            dismissButton = { TextButton(onClick = { confirmSignOut = false }) { Text(stringResource(R.string.home_stay)) } },
+        )
+    }
     Scaffold(
         topBar = {
             TopAppBar(
                 title = { Text(stringResource(R.string.home_title)) },
-                actions = { TextButton(onClick = onSignOut) { Text(stringResource(R.string.home_sign_out), color = MaterialTheme.colorScheme.onPrimary) } },
+                actions = { TextButton(onClick = { if (state.unsynced > 0) confirmSignOut = true else onSignOut() }) { Text(stringResource(R.string.home_sign_out), color = MaterialTheme.colorScheme.onPrimary) } },
                 colors = TopAppBarDefaults.topAppBarColors(
                     containerColor = MaterialTheme.colorScheme.primary,
                     titleContentColor = MaterialTheme.colorScheme.onPrimary,

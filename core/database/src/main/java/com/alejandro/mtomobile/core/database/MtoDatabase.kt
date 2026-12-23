@@ -24,8 +24,9 @@ import javax.inject.Singleton
         FleetVehicleEntity::class, TrackEntity::class, ExecutionPackageEntity::class,
         DailyReportEntity::class, ReportPersonEntity::class, ReportVehicleEntity::class,
         ReportEntryEntity::class, ReportMaterialEntity::class, SyncStateEntity::class, DataOwnerEntity::class,
+        PendingOperationEntity::class,
     ],
-    version = 1,
+    version = 2,
     exportSchema = true,
 )
 @TypeConverters(Converters::class)
@@ -33,6 +34,7 @@ abstract class MtoDatabase : RoomDatabase() {
     abstract fun referenceDao(): ReferenceDao
     abstract fun reportDao(): ReportDao
     abstract fun syncStateDao(): SyncStateDao
+    abstract fun outboxDao(): OutboxDao
 }
 
 /**
@@ -65,9 +67,14 @@ object DatabaseModule {
     @Provides
     @Singleton
     fun database(@ApplicationContext context: Context): MtoDatabase =
-        Room.databaseBuilder(context, MtoDatabase::class.java, "mto.db").build()
+        Room.databaseBuilder(context, MtoDatabase::class.java, "mto.db")
+            // La versión 1 solo guardaba copias de lo que da el servicio: se puede tirar y volver a traer.
+            // Desde la 2 hay trabajo sin sincronizar: un cambio de esquema lleva su migración, nunca esto.
+            .fallbackToDestructiveMigrationFrom(dropAllTables = true, 1)
+            .build()
 
     @Provides fun referenceDao(database: MtoDatabase): ReferenceDao = database.referenceDao()
     @Provides fun reportDao(database: MtoDatabase): ReportDao = database.reportDao()
     @Provides fun syncStateDao(database: MtoDatabase): SyncStateDao = database.syncStateDao()
+    @Provides fun outboxDao(database: MtoDatabase): OutboxDao = database.outboxDao()
 }

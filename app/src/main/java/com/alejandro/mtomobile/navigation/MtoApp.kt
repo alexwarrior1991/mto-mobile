@@ -14,6 +14,10 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import com.alejandro.mtomobile.MainViewModel
 import com.alejandro.mtomobile.core.auth.SessionState
+import com.alejandro.mtomobile.feature.production.ui.AddEntriesRoute
+import com.alejandro.mtomobile.feature.production.ui.AddEntriesScreen
+import com.alejandro.mtomobile.feature.production.ui.NewReportRoute
+import com.alejandro.mtomobile.feature.production.ui.NewReportScreen
 import com.alejandro.mtomobile.feature.production.ui.ReportDetailRoute
 import com.alejandro.mtomobile.feature.production.ui.ReportDetailScreen
 import com.alejandro.mtomobile.feature.production.ui.ReportsRoute
@@ -56,10 +60,24 @@ fun MtoApp(viewModel: MainViewModel) {
                         ReportsScreen(
                             onBack = navController::popBackStack,
                             onOpenReport = { id -> navController.navigate(ReportDetailRoute(id)) },
+                            onNewReport = { navController.navigate(NewReportRoute) },
                         )
                     }
                     composable<ReportDetailRoute> {
-                        ReportDetailScreen(onBack = navController::popBackStack)
+                        ReportDetailScreen(
+                            onBack = navController::popBackStack,
+                            onAddEntries = { id -> navController.navigate(AddEntriesRoute(id)) },
+                        )
+                    }
+                    composable<NewReportRoute> {
+                        NewReportScreen(
+                            onBack = navController::popBackStack,
+                            // El parte recién creado sustituye al formulario: «atrás» vuelve a la lista.
+                            onCreated = { id -> navController.navigate(ReportDetailRoute(id)) { popUpTo<NewReportRoute> { inclusive = true } } },
+                        )
+                    }
+                    composable<AddEntriesRoute> {
+                        AddEntriesScreen(onBack = navController::popBackStack)
                     }
                 }
             }

@@ -13,6 +13,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.Card
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
@@ -26,6 +27,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.tooling.preview.Preview
@@ -46,15 +48,19 @@ import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
 
 @Composable
-fun ReportsScreen(onBack: () -> Unit, onOpenReport: (String) -> Unit, viewModel: ReportsViewModel = hiltViewModel()) {
+fun ReportsScreen(onBack: () -> Unit, onOpenReport: (String) -> Unit, onNewReport: () -> Unit, viewModel: ReportsViewModel = hiltViewModel()) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
-    ReportsContent(state, onBack, viewModel::onRefresh, onOpenReport)
+    ReportsContent(state, onBack, viewModel::onRefresh, onOpenReport, onNewReport)
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun ReportsContent(state: ReportsUiState, onBack: () -> Unit, onRefresh: () -> Unit, onOpenReport: (String) -> Unit) {
+private fun ReportsContent(state: ReportsUiState, onBack: () -> Unit, onRefresh: () -> Unit, onOpenReport: (String) -> Unit, onNewReport: () -> Unit = {}) {
     Scaffold(
+        floatingActionButton = {
+            // Un parte nuevo se abre también sin cobertura: se guarda aquí y sale cuando haya red.
+            if (state.canWrite) ExtendedFloatingActionButton(onClick = onNewReport) { Text(stringResource(R.string.production_new_report)) }
+        },
         topBar = {
             ProductionTopBar(stringResource(R.string.production_reports_title), onBack) {
                 TextButton(onClick = onRefresh, enabled = !state.sync.running) {
@@ -130,15 +136,28 @@ private fun ReportRow(report: ReportSummary, onClick: () -> Unit) {
     Card(modifier = Modifier.fillMaxWidth().clickable(onClick = onClick)) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                Text(report.code, style = MaterialTheme.typography.titleMedium)
+                // Un parte creado aquí no tiene código hasta que el servicio se lo da.
+                Text(report.code.ifEmpty { stringResource(R.string.production_report_unsent) }, style = MaterialTheme.typography.titleMedium)
                 StatusBadge(report.status)
             }
+            UnsyncedLine(report.pending, report.rejected)
             Text("${formatDate(report.date)} · ${shiftLabel(report.shift)} · ${report.teamLabel}", style = MaterialTheme.typography.bodyMedium)
             Text(
                 stringResource(R.string.production_summary_counts, report.entryCount, report.peopleCount, formatQuantity(report.personHours).ifEmpty { "0" }),
                 style = MaterialTheme.typography.bodySmall,
             )
         }
+    }
+}
+
+/** Lo que el servicio aún no tiene de un parte: es lo que alguien sin cobertura necesita ver de un vistazo. */
+@Composable
+internal fun UnsyncedLine(pending: Int, rejected: Int) {
+    if (rejected > 0) {
+        Text(pluralStringResource(R.plurals.production_changes_rejected, rejected, rejected), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+    }
+    if (pending > 0) {
+        Text(pluralStringResource(R.plurals.production_changes_pending, pending, pending), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.tertiary)
     }
 }
 

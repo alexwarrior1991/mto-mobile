@@ -9,6 +9,22 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.res.pluralStringResource
+import com.alejandro.mtomobile.feature.production.data.LocalRuleException
+import com.alejandro.mtomobile.feature.production.model.ChangeKind
+import com.alejandro.mtomobile.feature.production.model.SyncProblem
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -34,22 +50,90 @@ import com.alejandro.mtomobile.feature.production.model.formatKp
 import com.alejandro.mtomobile.feature.production.model.formatQuantity
 
 @Composable
-fun ReportDetailScreen(onBack: () -> Unit, viewModel: ReportDetailViewModel = hiltViewModel()) {
+fun ReportDetailScreen(onBack: () -> Unit, onAddEntries: (String) -> Unit, viewModel: ReportDetailViewModel = hiltViewModel()) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
-    val title = (state as? ReportDetailUiState.Loaded)?.report?.summary?.code ?: stringResource(R.string.production_reports_title)
-    Scaffold(topBar = { ProductionTopBar(title, onBack) }) { padding ->
+    val loaded = state as? ReportDetailUiState.Loaded
+    val title = loaded?.report?.summary?.code?.ifEmpty { stringResource(R.string.production_report_unsent) } ?: stringResource(R.string.production_reports_title)
+    val snackbar = remember { SnackbarHostState() }
+    val refusal = rememberRefusalText()
+    LaunchedEffect(viewModel) { viewModel.refusals.collect { snackbar.showSnackbar(refusal(it)) } }
+
+    Scaffold(topBar = { ProductionTopBar(title, onBack) }, snackbarHost = { SnackbarHost(snackbar) }) { padding ->
         Box(Modifier.fillMaxSize().padding(padding)) {
             when (val current = state) {
                 ReportDetailUiState.Loading -> CircularProgressIndicator(Modifier.align(Alignment.Center))
                 ReportDetailUiState.NotFound -> Text(stringResource(R.string.production_report_not_found), Modifier.align(Alignment.Center).padding(24.dp))
-                is ReportDetailUiState.Loaded -> ReportDetailContent(current.report)
+                is ReportDetailUiState.Loaded -> ReportDetailContent(
+                    report = current.report,
+                    actions = ReportActions(
+                        canEdit = current.canWrite && current.report.editable,
+                        onAddEntries = { onAddEntries(viewModel.reportId) },
+                        onRemoveEntry = viewModel::onRemoveEntry,
+                        onSaveNotes = viewModel::onSaveNotes,
+                        onSubmit = viewModel::onSubmit,
+                        onDiscard = viewModel::onDiscard,
+                        onRetry = viewModel::onRetry,
+                    ),
+                )
             }
         }
     }
 }
 
+/** Lo que la ficha deja hacer. Sin permiso, o fuera de borrador, [canEdit] es falso y nada de escribir se ofrece. */
+internal data class ReportActions(
+    val canEdit: Boolean = false,
+    val onAddEntries: () -> Unit = {},
+    val onRemoveEntry: (String) -> Unit = {},
+    val onSaveNotes: (String, String) -> Unit = { _, _ -> },
+    val onSubmit: () -> Unit = {},
+    val onDiscard: (Long) -> Unit = {},
+    val onRetry: (Long) -> Unit = {},
+)
+
 @Composable
-private fun ReportDetailContent(report: ReportDetail) {
+internal fun rememberRefusalText(): (LocalRuleException.Rule) -> String {
+    val texts = mapOf(
+        LocalRuleException.Rule.DUPLICATE_REPORT to stringResource(R.string.production_rule_duplicate_report),
+        LocalRuleException.Rule.UNKNOWN_TEAM to stringResource(R.string.production_rule_unknown_team),
+        LocalRuleException.Rule.NOT_EDITABLE to stringResource(R.string.production_rule_not_editable),
+        LocalRuleException.Rule.NOTHING_TO_RECORD to stringResource(R.string.production_form_no_elements),
+        LocalRuleException.Rule.SYNCING to stringResource(R.string.production_rule_syncing),
+    )
+    return { texts.getValue(it) }
+}
+
+@Composable
+internal fun ReportDetailContent(report: ReportDetail, actions: ReportActions = ReportActions()) {
+    var confirmSubmit by remember { mutableStateOf(false) }
+    var editNotes by remember { mutableStateOf(false) }
+    var removing by remember { mutableStateOf<ReportEntry?>(null) }
+
+    if (confirmSubmit) {
+        AlertDialog(
+            onDismissRequest = { confirmSubmit = false },
+            title = { Text(stringResource(R.string.production_submit_title)) },
+            text = { Text(stringResource(R.string.production_submit_text)) },
+            confirmButton = { TextButton(onClick = { confirmSubmit = false; actions.onSubmit() }) { Text(stringResource(R.string.production_submit)) } },
+            dismissButton = { TextButton(onClick = { confirmSubmit = false }) { Text(stringResource(R.string.production_cancel)) } },
+        )
+    }
+    removing?.let { entry ->
+        AlertDialog(
+            onDismissRequest = { removing = null },
+            title = { Text(stringResource(R.string.production_remove_entry_title)) },
+            text = { Text(entry.activity) },
+            confirmButton = { TextButton(onClick = { removing = null; actions.onRemoveEntry(entry.id) }) { Text(stringResource(R.string.production_remove)) } },
+            dismissButton = { TextButton(onClick = { removing = null }) { Text(stringResource(R.string.production_cancel)) } },
+        )
+    }
+    if (editNotes) {
+        NotesDialog(report.notes.orEmpty(), report.incidents.orEmpty(), onDismiss = { editNotes = false }) { notes, incidents ->
+            editNotes = false
+            actions.onSaveNotes(notes, incidents)
+        }
+    }
+
     Column(
         modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -61,15 +145,19 @@ private fun ReportDetailContent(report: ReportDetail) {
         Text(report.summary.teamLabel, style = MaterialTheme.typography.bodyLarge)
         report.packageLabel?.let { Text(stringResource(R.string.production_package, it), style = MaterialTheme.typography.bodyMedium) }
 
+        // Lo que el servicio aún no tiene, y lo que dijo que no: arriba, antes que nada.
+        if (report.submitting) {
+            Notice(stringResource(R.string.production_submitting), MaterialTheme.colorScheme.tertiaryContainer)
+        } else if (report.summary.pending > 0) {
+            Notice(pluralStringResource(R.plurals.production_changes_pending, report.summary.pending, report.summary.pending), MaterialTheme.colorScheme.tertiaryContainer)
+        }
+        report.problems.forEach { problem -> ProblemCard(problem, actions) }
+
         report.rejectionReason?.takeIf(String::isNotBlank)?.let {
-            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer), modifier = Modifier.fillMaxWidth()) {
-                Text(stringResource(R.string.production_rejected_because, it), Modifier.padding(12.dp), style = MaterialTheme.typography.bodyMedium)
-            }
+            Notice(stringResource(R.string.production_rejected_because, it), MaterialTheme.colorScheme.errorContainer)
         }
         if (!report.detailLoaded) {
-            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer), modifier = Modifier.fillMaxWidth()) {
-                Text(stringResource(R.string.production_report_detail_pending), Modifier.padding(12.dp), style = MaterialTheme.typography.bodyMedium)
-            }
+            Notice(stringResource(R.string.production_report_detail_pending), MaterialTheme.colorScheme.secondaryContainer)
             return@Column
         }
 
@@ -84,8 +172,11 @@ private fun ReportDetailContent(report: ReportDetail) {
         Section(stringResource(R.string.production_section_entries), empty = report.entries.isEmpty()) {
             report.entries.forEachIndexed { index, entry ->
                 if (index > 0) HorizontalDivider()
-                EntryLine(entry)
+                EntryLine(entry, onRemove = if (actions.canEdit) ({ removing = entry }) else null)
             }
+        }
+        if (actions.canEdit) {
+            Button(onClick = actions.onAddEntries, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.production_add_entries)) }
         }
         Section(stringResource(R.string.production_section_materials), empty = report.materials.isEmpty()) {
             report.materials.forEach { material ->
@@ -100,7 +191,64 @@ private fun ReportDetailContent(report: ReportDetail) {
         }
         report.notes?.takeIf(String::isNotBlank)?.let { Section(stringResource(R.string.production_section_notes), empty = false) { Text(it, style = MaterialTheme.typography.bodyMedium) } }
         report.incidents?.takeIf(String::isNotBlank)?.let { Section(stringResource(R.string.production_section_incidents), empty = false) { Text(it, style = MaterialTheme.typography.bodyMedium) } }
+        if (actions.canEdit) {
+            OutlinedButton(onClick = { editNotes = true }, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.production_edit_notes)) }
+            // Con algo rechazado no se envía: iría sin lo que la persona cree que lleva.
+            Button(onClick = { confirmSubmit = true }, enabled = report.problems.isEmpty(), modifier = Modifier.fillMaxWidth()) {
+                Text(stringResource(R.string.production_submit))
+            }
+        }
     }
+}
+
+@Composable
+private fun Notice(text: String, color: androidx.compose.ui.graphics.Color) {
+    Card(colors = CardDefaults.cardColors(containerColor = color), modifier = Modifier.fillMaxWidth()) {
+        Text(text, Modifier.padding(12.dp), style = MaterialTheme.typography.bodyMedium)
+    }
+}
+
+/** Un cambio que el servicio rechazó: qué era, por qué, y las dos salidas (descartarlo o volver a intentarlo). */
+@Composable
+private fun ProblemCard(problem: SyncProblem, actions: ReportActions) {
+    val what = stringResource(
+        when (problem.kind) {
+            ChangeKind.CREATE_REPORT -> R.string.production_change_create
+            ChangeKind.ADD_ENTRIES -> R.string.production_change_entries
+            ChangeKind.SAVE_NOTES -> R.string.production_change_notes
+            ChangeKind.DELETE_ENTRY -> R.string.production_change_remove
+            ChangeKind.SUBMIT -> R.string.production_change_submit
+            ChangeKind.UNKNOWN -> R.string.production_unknown
+        },
+    )
+    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer), modifier = Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(stringResource(R.string.production_change_rejected, what), style = MaterialTheme.typography.titleSmall)
+            Text(listOfNotNull(problem.message, problem.code).joinToString(" · ").ifEmpty { stringResource(R.string.production_unknown) }, style = MaterialTheme.typography.bodyMedium)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                TextButton(onClick = { actions.onDiscard(problem.operationId) }) { Text(stringResource(R.string.production_discard)) }
+                TextButton(onClick = { actions.onRetry(problem.operationId) }) { Text(stringResource(R.string.production_retry)) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun NotesDialog(notes: String, incidents: String, onDismiss: () -> Unit, onSave: (String, String) -> Unit) {
+    var notesText by rememberSaveable { mutableStateOf(notes) }
+    var incidentsText by rememberSaveable { mutableStateOf(incidents) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.production_edit_notes)) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(notesText, { notesText = it }, label = { Text(stringResource(R.string.production_section_notes)) }, minLines = 3, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(incidentsText, { incidentsText = it }, label = { Text(stringResource(R.string.production_section_incidents)) }, minLines = 3, modifier = Modifier.fillMaxWidth())
+            }
+        },
+        confirmButton = { TextButton(onClick = { onSave(notesText, incidentsText) }) { Text(stringResource(R.string.production_save)) } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.production_cancel)) } },
+    )
 }
 
 @Composable
@@ -122,7 +270,7 @@ private fun Line(left: String, right: String?) {
 }
 
 @Composable
-private fun EntryLine(entry: ReportEntry) {
+private fun EntryLine(entry: ReportEntry, onRemove: (() -> Unit)? = null) {
     val target = when (val t = entry.target) {
         is EntryTarget.Element -> stringResource(R.string.production_element, t.code, formatKp(t.kp))
         is EntryTarget.WireRun ->
@@ -141,6 +289,8 @@ private fun EntryLine(entry: ReportEntry) {
         // El orden de montaje avisa y no bloquea: el aviso del servicio se enseña con la línea.
         entry.warning?.takeIf(String::isNotBlank)?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
         entry.notes?.takeIf(String::isNotBlank)?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+        if (entry.pending) Text(stringResource(R.string.production_entry_pending), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.tertiary)
+        if (onRemove != null) TextButton(onClick = onRemove) { Text(stringResource(R.string.production_remove)) }
     }
 }
 
