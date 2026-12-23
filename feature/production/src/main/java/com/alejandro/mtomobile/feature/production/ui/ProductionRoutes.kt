@@ -23,3 +23,9 @@ data class ReportVehiclesRoute(val reportId: String)
 
 @Serializable
 data class AddMaterialRoute(val reportId: String)
+
+@Serializable
+data object ProgressRoute
+
+@Serializable
+data class TrackProgressRoute(val trackId: Long)

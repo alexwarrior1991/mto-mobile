@@ -26,10 +26,11 @@ import javax.inject.Singleton
         DailyReportEntity::class, ReportPersonEntity::class, ReportVehicleEntity::class,
         ReportEntryEntity::class, ReportMaterialEntity::class, SyncStateEntity::class, DataOwnerEntity::class,
         PendingOperationEntity::class, StockMaterialEntity::class, StockWarehouseEntity::class,
+        TrackProgressEntity::class, TrackStripEntity::class,
     ],
-    version = 3,
+    version = 4,
     // De la 2 a la 3 solo se añade (dos tablas y una columna): Room la escribe a partir de los dos esquemas.
-    autoMigrations = [AutoMigration(from = 2, to = 3)],
+    autoMigrations = [AutoMigration(from = 2, to = 3), AutoMigration(from = 3, to = 4)],
     exportSchema = true,
 )
 @TypeConverters(Converters::class)
@@ -39,6 +40,7 @@ abstract class MtoDatabase : RoomDatabase() {
     abstract fun syncStateDao(): SyncStateDao
     abstract fun outboxDao(): OutboxDao
     abstract fun stockDao(): StockDao
+    abstract fun progressDao(): ProgressDao
 }
 
 /**
@@ -82,4 +84,5 @@ object DatabaseModule {
     @Provides fun syncStateDao(database: MtoDatabase): SyncStateDao = database.syncStateDao()
     @Provides fun outboxDao(database: MtoDatabase): OutboxDao = database.outboxDao()
     @Provides fun stockDao(database: MtoDatabase): StockDao = database.stockDao()
+    @Provides fun progressDao(database: MtoDatabase): ProgressDao = database.progressDao()
 }

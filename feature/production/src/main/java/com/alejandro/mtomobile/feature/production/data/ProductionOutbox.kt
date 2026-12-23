@@ -12,6 +12,7 @@ import com.alejandro.mtomobile.core.database.ReportMaterialEntity
 import com.alejandro.mtomobile.feature.production.remote.AddEntriesBody
 import com.alejandro.mtomobile.feature.production.remote.AddMaterialBody
 import com.alejandro.mtomobile.feature.production.remote.PersonHoursBody
+import com.alejandro.mtomobile.feature.production.remote.RejectBody
 import com.alejandro.mtomobile.feature.production.remote.ReplacePeopleBody
 import com.alejandro.mtomobile.feature.production.remote.ReplaceVehiclesBody
 import com.alejandro.mtomobile.feature.production.remote.CreateReportBody
@@ -44,6 +45,8 @@ object OperationKind {
     const val REPLACE_VEHICLES = "REPLACE_VEHICLES"
     const val ADD_MATERIAL = "ADD_MATERIAL"
     const val DELETE_MATERIAL = "DELETE_MATERIAL"
+    const val APPROVE = "APPROVE"
+    const val REJECT = "REJECT"
 }
 
 @Serializable
@@ -54,7 +57,7 @@ internal data class DeleteEntryPayload(val entryId: String)
 
 /** Lo que el dispositivo sabe que el servicio va a rechazar, dicho antes de guardar nada. */
 class LocalRuleException(val rule: Rule) : Exception(rule.name) {
-    enum class Rule { DUPLICATE_REPORT, UNKNOWN_TEAM, NOT_EDITABLE, NOTHING_TO_RECORD, SYNCING, NO_PEOPLE, UNKNOWN_PERSON, TOO_MANY_VEHICLES, UNKNOWN_MATERIAL, NOT_REMOVABLE }
+    enum class Rule { DUPLICATE_REPORT, UNKNOWN_TEAM, NOT_EDITABLE, NOTHING_TO_RECORD, SYNCING, NO_PEOPLE, UNKNOWN_PERSON, TOO_MANY_VEHICLES, UNKNOWN_MATERIAL, NOT_REMOVABLE, NOT_REVIEWABLE }
 }
 
 /** Cómo acabó de mandarse la cola. */
@@ -282,6 +285,30 @@ class ProductionOutbox @Inject constructor(
         if (previous != null) outbox.update(previous.copy(payload = payload)) else enqueue(reportId, kind, payload)
     }
 
+    /** Aprueba un parte enviado. Lo decide quien supervisa, también sin cobertura: sale cuando la haya. */
+    suspend fun approve(reportId: String) = database.withTransaction {
+        reviewable(reportId)
+        reports.updateStatus(reportId, STATUS_APPROVED, null)
+        enqueue(reportId, OperationKind.APPROVE, "{}")
+    }
+
+    /** Rechaza un parte enviado con su motivo: vuelve a borrador, para que su equipo lo corrija. */
+    suspend fun reject(reportId: String, reason: String) = database.withTransaction {
+        reviewable(reportId)
+        val clean = reason.trim()
+        reports.updateStatus(reportId, STATUS_DRAFT, clean)
+        enqueue(reportId, OperationKind.REJECT, json.encodeToString(RejectBody(clean)))
+    }
+
+    /** Solo se revisa un parte enviado que el servicio ya tiene y sin nada a medias en este dispositivo. */
+    private suspend fun reviewable(reportId: String): DailyReportEntity {
+        val report = reports.reportOnce(reportId)
+        if (report == null || report.serverId == null || report.status != STATUS_SUBMITTED || outbox.operationsOfOnce(reportId).isNotEmpty()) {
+            throw LocalRuleException(LocalRuleException.Rule.NOT_REVIEWABLE)
+        }
+        return report
+    }
+
     /** Envía el parte: desde aquí no se edita más. Viajará detrás de todo lo que tenga pendiente. */
     suspend fun submit(reportId: String) = database.withTransaction {
         editable(reportId)
@@ -294,6 +321,12 @@ class ProductionOutbox @Inject constructor(
         if (operationId == inFlight) throw LocalRuleException(LocalRuleException.Rule.SYNCING)
         when (operation.kind) {
             OperationKind.CREATE_REPORT -> reports.deleteReport(operation.reportId)
+            // Una revisión que no llegó a aplicarse: el parte sigue enviado, como estaba.
+            OperationKind.APPROVE, OperationKind.REJECT -> {
+                reports.updateStatus(operation.reportId, STATUS_SUBMITTED, null)
+                outbox.delete(operationId)
+                reports.markStale(operation.reportId)
+            }
             else -> {
                 reports.deleteEntriesOf(operationId)
                 reports.deleteMaterialsOf(operationId)
@@ -406,6 +439,8 @@ class ProductionOutbox @Inject constructor(
             }
             OperationKind.DELETE_MATERIAL -> api.deleteMaterial(serverId(report), json.decodeFromString<DeleteEntryPayload>(operation.payload).entryId)
             OperationKind.SUBMIT -> api.submit(serverId(report))
+            OperationKind.APPROVE -> api.approve(serverId(report))
+            OperationKind.REJECT -> api.reject(serverId(report), json.decodeFromString(operation.payload))
             // Una operación de una versión posterior de la aplicación: no se sabe mandar, y no se inventa.
             else -> throw ApiException.Unanswered(null, null)
         }
@@ -417,9 +452,15 @@ class ProductionOutbox @Inject constructor(
      */
     private suspend fun alreadyDone(operation: PendingOperationEntity, report: DailyReportEntity, e: ApiException): Boolean = when {
         (operation.kind == OperationKind.DELETE_ENTRY || operation.kind == OperationKind.DELETE_MATERIAL) && e is ApiException.NotFound -> true
-        operation.kind == OperationKind.SUBMIT && e is ApiException.Conflict ->
+        e is ApiException.Conflict && operation.kind in STATE_CHANGES ->
             try {
-                api.report(serverId(report)).status != STATUS_DRAFT
+                val current = api.report(serverId(report))
+                when (operation.kind) {
+                    OperationKind.SUBMIT -> current.status != STATUS_DRAFT
+                    OperationKind.APPROVE -> current.status == STATUS_APPROVED
+                    // Rechazado ya, y con este mismo motivo: fue este rechazo, no el de otra persona.
+                    else -> current.status == STATUS_DRAFT && current.rejectionReason == json.decodeFromString<RejectBody>(operation.payload).reason
+                }
             } catch (_: ApiException) {
                 false
             }
@@ -463,6 +504,9 @@ class ProductionOutbox @Inject constructor(
 
     companion object {
         const val STATUS_DRAFT = "DRAFT"
+        const val STATUS_SUBMITTED = "SUBMITTED"
+        const val STATUS_APPROVED = "APPROVED"
+        private val STATE_CHANGES = setOf(OperationKind.SUBMIT, OperationKind.APPROVE, OperationKind.REJECT)
         const val MAX_VEHICLES = 20
         private val DEFAULT_HOURS = BigDecimal("8")
         private val MERGE_PATCH = "application/merge-patch+json".toMediaType()

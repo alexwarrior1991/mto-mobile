@@ -228,6 +228,10 @@ abstract class ReportDao {
     @Query("UPDATE daily_report SET detailVersion = -1 WHERE id = :id AND serverId IS NOT NULL")
     abstract suspend fun markStale(id: String)
 
+    /** Lo que deja una revisión (aprobar, rechazar) hecha en el dispositivo. */
+    @Query("UPDATE daily_report SET status = :status, rejectionReason = :rejectionReason WHERE id = :id")
+    abstract suspend fun updateStatus(id: String, status: String, rejectionReason: String?)
+
     @Query("UPDATE daily_report SET notes = :notes, incidents = :incidents WHERE id = :id")
     abstract suspend fun updateNotes(id: String, notes: String?, incidents: String?)
 
@@ -387,4 +391,30 @@ abstract class StockDao {
     @Upsert protected abstract suspend fun upsertWarehouses(rows: List<StockWarehouseEntity>)
     @Query("DELETE FROM stock_material") protected abstract suspend fun deleteMaterials()
     @Query("DELETE FROM stock_warehouse") protected abstract suspend fun deleteWarehouses()
+}
+
+
+/** El avance de la obra que se ve sin cobertura: el resumen de cada vía y la tira de las que se han traído. */
+@Dao
+abstract class ProgressDao {
+
+    @Query("SELECT * FROM track_progress")
+    abstract fun tracks(): Flow<List<TrackProgressEntity>>
+
+    @Query("SELECT * FROM track_strip WHERE trackId = :trackId")
+    abstract fun strip(trackId: Long): Flow<TrackStripEntity?>
+
+    @Upsert abstract suspend fun saveStrip(strip: TrackStripEntity)
+
+    /** Lo que da el servicio sustituye a lo de antes; la tira de una vía que ya no está se va con ella. */
+    @Transaction
+    open suspend fun replaceTracks(tracks: List<TrackProgressEntity>) {
+        deleteTracks()
+        tracks.chunked(500).forEach { upsertTracks(it) }
+        deleteOrphanStrips()
+    }
+
+    @Upsert protected abstract suspend fun upsertTracks(rows: List<TrackProgressEntity>)
+    @Query("DELETE FROM track_progress") protected abstract suspend fun deleteTracks()
+    @Query("DELETE FROM track_strip WHERE trackId NOT IN (SELECT trackId FROM track_progress)") protected abstract suspend fun deleteOrphanStrips()
 }

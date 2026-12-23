@@ -1,5 +1,8 @@
 package com.alejandro.mtomobile.feature.production
 
+import com.alejandro.mtomobile.feature.production.model.CellState
+import com.alejandro.mtomobile.feature.production.remote.RejectBody
+import com.alejandro.mtomobile.feature.production.ui.percent
 import com.alejandro.mtomobile.feature.production.model.MaterialOption
 import com.alejandro.mtomobile.feature.production.model.Option
 import com.alejandro.mtomobile.feature.production.model.PersonRole
@@ -630,13 +633,140 @@ class ProductionLayerTest {
         assertEquals(MaterialProblem.BAD_QUANTITY, form(""))
     }
 
+    // ---- el avance y la revisión
+
+    @Test
+    fun theProgressOfATrackIsSeenWithoutCoverageAsTheServiceGaveIt() = runBlocking {
+        val sync = synchronizer(username = "ana.ruiz")
+        sync.sync()
+
+        // El resumen de sus vías, con las actividades en su orden y por su nombre; una que no se conoce, por su código y al final.
+        val track = repository.trackProgress.first().single()
+        assertEquals("VIA 1", track.label)
+        assertEquals("EP4", track.packageLabel)
+        assertEquals("45 %", percent(track.ratio))
+        assertEquals(listOf("Poste", "Tendido", "NUEVA"), track.activities.map { it.name })
+        assertEquals(listOf(false, true, false), track.activities.map { it.inMetres })
+
+        // Quien figura en un equipo se lleva también la tira de sus vías, elemento a elemento.
+        val strip = repository.trackStrip(7).first()!!
+        assertEquals(now, strip.fetchedAt)
+        val profiles = strip.groups.single { it.type == "PROFILE" }
+        // Solo los activos, en el orden del servicio; sin celda, la actividad no le aplica; un estado nuevo se pinta como pendiente.
+        assertEquals(3, profiles.count)
+        assertEquals("P-10" to "P-12", profiles.first to profiles.last)
+        assertEquals(listOf("Poste", "Macizo"), profiles.rows.map { it.activity.name })
+        assertEquals(listOf(CellState.DONE, CellState.DRAFT, CellState.PENDING), profiles.rows[0].cells)
+        assertEquals(listOf(null, CellState.PENDING, null), profiles.rows[1].cells)
+        // Un tipo sin ninguna actividad que le aplique no tiene filas.
+        assertTrue(strip.groups.single { it.type == "CANTILEVER" }.rows.isEmpty())
+        val run = strip.wireRuns.single()
+        assertEquals("C-01", run.code)
+        assertEquals(0, BigDecimal("100.5").compareTo(run.metres.single().done))
+        assertEquals(0, BigDecimal("50").compareTo(run.metres.single().draft))
+
+        // Sin cobertura, pedirla otra vez no llega y se sigue viendo la guardada; con ella, llega la de ahora.
+        gateway.down = true
+        gateway.stripRatio = "0.9000"
+        assertFalse(repository.refreshTrackStrip(7))
+        assertEquals("45 %", percent(repository.trackStrip(7).first()!!.ratio))
+        gateway.down = false
+        assertTrue(repository.refreshTrackStrip(7))
+        assertEquals("90 %", percent(repository.trackStrip(7).first()!!.ratio))
+        assertEquals("66.7 %", percent(BigDecimal("0.6667")))
+        assertEquals("0 %", percent(null))
+    }
+
+    @Test
+    fun whoSeesEverythingBringsTheSummaryOfEveryTrackAndTheStripOnDemand() = runBlocking {
+        synchronizer(username = "encargado").sync()
+
+        assertEquals(setOf(7L, 9L), repository.trackProgress.first().map { it.trackId }.toSet())
+        // La tira pesa: quien lo ve todo no se la lleva de todas las vías, la pide al abrir una.
+        assertTrue(gateway.requested("/api/production/tracks/7/progress") { "x" }.isEmpty())
+        assertNull(repository.trackStrip(7).first())
+        assertTrue(repository.refreshTrackStrip(7))
+        assertEquals(3, repository.trackStrip(7).first()!!.activities.size)
+    }
+
+    @Test
+    fun aSubmittedReportIsApprovedOrRejectedWithoutCoverageByWhoSupervises() = runBlocking {
+        gateway.r1Status = "SUBMITTED"
+        val sync = synchronizer(username = "encargado", supervise = true)
+        sync.sync()
+        assertTrue(repository.canSupervise.first())
+        assertTrue(repository.report("r-1").first()!!.reviewable)
+
+        // Rechazado sin cobertura: en el dispositivo ya es un borrador con su motivo, y está pendiente de salir.
+        gateway.down = true
+        repository.reject("r-1", "  Faltan los metros del cantón  ")
+        val rejected = repository.report("r-1").first()!!
+        assertEquals(ReportStatus.DRAFT, rejected.summary.status)
+        assertEquals("Faltan los metros del cantón", rejected.rejectionReason)
+        assertEquals(1, rejected.summary.pending)
+        assertFalse(rejected.reviewable)
+        // No se revisa dos veces: con algo a medias, ni aprobar ni rechazar.
+        assertEquals(LocalRuleException.Rule.NOT_REVIEWABLE, (runCatching { repository.approve("r-1") }.exceptionOrNull() as LocalRuleException).rule)
+
+        // La respuesta del rechazo se pierde. El reintento es un 409 (ya no está enviado), y como quedó rechazado con este motivo, es «ya está hecho».
+        gateway.down = false
+        gateway.loseAnswerOf = "/reject"
+        assertEquals(PushOutcome.OFFLINE, outbox.push())
+        assertEquals(PushOutcome.DONE, outbox.push())
+        assertEquals(2, gateway.written("POST", "/r-1/reject").size)
+        assertEquals("""{"reason":"Faltan los metros del cantón"}""", gateway.written("POST", "/r-1/reject").first().body)
+        assertEquals("Faltan los metros del cantón", gateway.r1Reason)
+        assertEquals(0, database.outboxDao().count().first())
+
+        // Vuelve a enviarse, y ahora se aprueba.
+        gateway.r1Status = "SUBMITTED"
+        gateway.reportVersion++
+        sync.sync()
+        repository.approve("r-1")
+        assertEquals(ReportStatus.APPROVED, repository.report("r-1").first()!!.summary.status)
+        assertEquals(PushOutcome.DONE, outbox.push())
+        assertEquals("APPROVED", gateway.r1Status)
+        assertEquals(ReportStatus.APPROVED, repository.report("r-1").first()!!.summary.status)
+
+        // Si otra persona lo revisó antes, el servicio dice que no; descartado, el parte vuelve a lo que diga el servicio.
+        gateway.r1Status = "SUBMITTED"
+        gateway.reportVersion++
+        sync.sync()
+        repository.approve("r-1")
+        gateway.r1Status = "DRAFT"
+        gateway.r1Reason = "Lo rechazó otra persona"
+        gateway.reportVersion++
+        assertEquals(PushOutcome.DONE, outbox.push())
+        val problem = repository.report("r-1").first()!!.problems.single()
+        assertEquals(ChangeKind.APPROVE, problem.kind)
+        assertEquals("RPT-001", problem.code)
+        outbox.discard(problem.operationId)
+        assertEquals(ReportStatus.SUBMITTED, repository.report("r-1").first()!!.summary.status)
+        sync.sync()
+        val current = repository.report("r-1").first()!!
+        assertEquals(ReportStatus.DRAFT, current.summary.status)
+        assertEquals("Lo rechazó otra persona", current.rejectionReason)
+    }
+
+    @Test
+    fun supervisingAsksForBothPermissionsAndOnlyASubmittedReportIsReviewed() = runBlocking {
+        synchronizer(username = "ana.ruiz").sync()
+
+        assertFalse(repository.canSupervise.first())
+        // Un borrador no se revisa.
+        assertFalse(repository.report("r-1").first()!!.reviewable)
+        assertEquals(LocalRuleException.Rule.NOT_REVIEWABLE, (runCatching { repository.reject("r-1", "x") }.exceptionOrNull() as LocalRuleException).rule)
+        assertEquals(0, database.outboxDao().count().first())
+    }
+
     // ---- apoyo
 
     private fun synchronizer(
         username: String, userId: String = "u-1", productionRead: Boolean = true, configRead: Boolean = true, stockRead: Boolean = true,
+        supervise: Boolean = false,
     ): ProductionSynchronizer {
         val roles = buildList {
-            if (productionRead) add(""""mto-production-api":{"roles":["production-read","production-write"]}""")
+            if (productionRead) add(""""mto-production-api":{"roles":["production-read","production-write"${if (supervise) ""","production-supervise"""" else ""}]}""")
             if (configRead) add(""""mto-configuration-api":{"roles":["config-read"]}""")
             if (stockRead) add(""""mto-stock-api":{"roles":["stock-read"]}""")
         }.joinToString(",")
@@ -663,6 +793,7 @@ class ProductionLayerTest {
             outboxDao = database.outboxDao(),
             stockApi = retrofit.create(StockApi::class.java),
             stockDao = database.stockDao(),
+            progressDao = database.progressDao(),
         )
         repository = repository(synchronizer, sessions)
         return synchronizer
@@ -670,7 +801,7 @@ class ProductionLayerTest {
 
     private fun repository(synchronizer: ProductionSynchronizer, sessions: SessionManager) = ProductionRepository(
         database.referenceDao(), database.reportDao(), database.syncStateDao(), synchronizer, scope,
-        database.outboxDao(), outbox, sessions, PushRequester { pushRequests++ }, database.stockDao(),
+        database.outboxDao(), outbox, sessions, PushRequester { pushRequests++ }, database.stockDao(), database.progressDao(),
     )
 
     /** El gateway simulado: las respuestas de mto-production y de mto-configuration, con claves de más para probar que se ignoran. */
@@ -700,11 +831,28 @@ class ProductionLayerTest {
         val newMaterials = CopyOnWriteArrayList<String>()
         @Volatile var newPeople = """[{"personId":"p-1","fullName":"Ana Ruiz","role":"LEADER","hours":8},{"personId":"p-2","fullName":"Luis Gil","role":"LINEMAN","hours":8}]"""
         @Volatile var newVehicles = """[{"vehicleId":"v-1","code":"V-01","name":"Dresina"}]"""
+        @Volatile var stripRatio = "0.4500"
+        @Volatile var r1Status = "DRAFT"
+        @Volatile var r1Reason: String? = null
         /** El servicio rechaza la lista de personas con un 400. */
         @Volatile var refusePeople = false
         private val wire = Json { ignoreUnknownKeys = true }
 
         fun written(method: String, suffix: String) = writes.filter { it.method == method && it.path.endsWith(suffix) }
+
+        private fun firstReport() =
+            """{"id":"r-1","code":"PR-000012","reportDate":"2026-12-22","shift":"NIGHT","status":"$r1Status","rejectionReason":${r1Reason?.let { "\"$it\"" }},"teamId":"t-1","teamCode":"C1",
+                        "teamName":"Catenaria 1","executionPackageId":4,"notes":"Sin novedad","incidents":null,"personHours":16.5,"version":$reportVersion,
+                        "people":[{"personId":"p-2","fullName":"Luis Gil","role":"LINEMAN","hours":8},{"personId":"p-1","fullName":"Ana Ruiz","username":"ana.ruiz","role":"LEADER","hours":8.5}],
+                        "vehicles":[{"vehicleId":"v-1","code":"V-01","name":"Dresina"}],
+                        "entries":[
+                          {"id":"e-1","activityCode":"POLE","activityName":"Poste","unit":"UNIT","quantity":1,"warning":"Falta la cimentacion",
+                           "element":{"id":"el-3","type":"PROFILE","code":"P-12","trackId":7,"kp":17525.000,"enabled":true},"wireRun":null},
+                          {"id":"e-2","activityCode":"WIRING","activityName":"Tendido","unit":"METRE","quantity":1234567890123.123456,"fromKp":17000.000,"toKp":17400.000,
+                           "element":null,"wireRun":{"id":"wr-1","code":"C-01","trackId":7,"lengthM":400}}],
+                        "materials":[{"id":"m-1","materialId":"mat-1","materialCode":"M-01","materialName":"Pendola","unitOfMeasure":"ud","warehouseId":"w-1",
+                           "quantity":12.500000,"stockStatus":"REJECTED","stockErrorCode":"STK-001","stockError":"STK-001: sin existencias","version":0}],
+                        "audit":{"createdBy":"ana.ruiz"}}"""
 
         private fun newReport() = created?.let {
             """{"id":"r-new","code":"PR-000099","reportDate":"${it.reportDate}","shift":"${it.shift}","status":"$newStatus","teamId":"${it.teamId}","teamCode":"C1",
@@ -784,6 +932,19 @@ class ProductionLayerTest {
                     newVersion++
                     ""
                 }
+                path.endsWith("/r-1/approve") -> {
+                    if (r1Status != "SUBMITTED") return problem(409, "RPT-001", "El parte no esta enviado")
+                    r1Status = "APPROVED"
+                    reportVersion++
+                    firstReport()
+                }
+                path.endsWith("/r-1/reject") -> {
+                    if (r1Status != "SUBMITTED") return problem(409, "RPT-001", "El parte no esta enviado")
+                    r1Status = "DRAFT"
+                    r1Reason = wire.decodeFromString<RejectBody>(body).reason
+                    reportVersion++
+                    firstReport()
+                }
                 path.endsWith("/submit") -> {
                     if (newStatus != "DRAFT") return problem(409, "RPT-001", "El parte no es un borrador")
                     newStatus = "SUBMITTED"
@@ -840,7 +1001,7 @@ class ProductionLayerTest {
                 "/api/production/daily-reports" -> page(
                     if (reports && url.queryParameter("teamId") != "t-2") {
                         listOfNotNull(
-                            """{"id":"r-1","code":"PR-000012","reportDate":"2026-12-22","shift":"NIGHT","status":"DRAFT","teamId":"t-1","teamCode":"C1",
+                            """{"id":"r-1","code":"PR-000012","reportDate":"2026-12-22","shift":"NIGHT","status":"$r1Status","rejectionReason":${r1Reason?.let { "\"$it\"" }},"teamId":"t-1","teamCode":"C1",
                                 "teamName":"Catenaria 1","executionPackageId":4,"entries":2,"people":2,"personHours":16.5,"version":$reportVersion}""",
                             created?.let {
                                 """{"id":"r-new","code":"PR-000099","reportDate":"${it.reportDate}","shift":"${it.shift}","status":"$newStatus","teamId":"t-1","teamCode":"C1",
@@ -851,19 +1012,28 @@ class ProductionLayerTest {
                         ""
                     },
                 )
-                "/api/production/daily-reports/r-1" -> json(
-                    """{"id":"r-1","code":"PR-000012","reportDate":"2026-12-22","shift":"NIGHT","status":"DRAFT","teamId":"t-1","teamCode":"C1",
-                        "teamName":"Catenaria 1","executionPackageId":4,"notes":"Sin novedad","incidents":null,"personHours":16.5,"version":$reportVersion,
-                        "people":[{"personId":"p-2","fullName":"Luis Gil","role":"LINEMAN","hours":8},{"personId":"p-1","fullName":"Ana Ruiz","username":"ana.ruiz","role":"LEADER","hours":8.5}],
-                        "vehicles":[{"vehicleId":"v-1","code":"V-01","name":"Dresina"}],
-                        "entries":[
-                          {"id":"e-1","activityCode":"POLE","activityName":"Poste","unit":"UNIT","quantity":1,"warning":"Falta la cimentacion",
-                           "element":{"id":"el-3","type":"PROFILE","code":"P-12","trackId":7,"kp":17525.000,"enabled":true},"wireRun":null},
-                          {"id":"e-2","activityCode":"WIRING","activityName":"Tendido","unit":"METRE","quantity":1234567890123.123456,"fromKp":17000.000,"toKp":17400.000,
-                           "element":null,"wireRun":{"id":"wr-1","code":"C-01","trackId":7,"lengthM":400}}],
-                        "materials":[{"id":"m-1","materialId":"mat-1","materialCode":"M-01","materialName":"Pendola","unitOfMeasure":"ud","warehouseId":"w-1",
-                           "quantity":12.500000,"stockStatus":"REJECTED","stockErrorCode":"STK-001","stockError":"STK-001: sin existencias","version":0}],
-                        "audit":{"createdBy":"ana.ruiz"}}""",
+                "/api/production/daily-reports/r-1" -> json(firstReport())
+                "/api/production/progress/tracks" -> json(
+                    if (url.queryParameter("executionPackageId") == "4") {
+                        """[{"trackId":7,"executionPackageId":4,"ratio":0.4500,"activities":[{"activityCode":"WIRING","total":400.000,"done":100.5,"ratio":0.2513},
+                             {"activityCode":"POLE","total":3,"done":2,"ratio":0.6667},{"activityCode":"NUEVA","total":1,"done":0,"ratio":0}]}]"""
+                    } else {
+                        """[{"trackId":9,"executionPackageId":11,"ratio":0,"activities":[]}]"""
+                    },
+                )
+                "/api/production/tracks/7/progress" -> json(
+                    """{"trackId":7,"executionPackageId":4,"ratio":$stripRatio,"nuevo":true,
+                        "activities":[{"code":"POLE","name":"Poste","scope":"PROFILE","unit":"UNIT","total":3,"done":2,"ratio":0.6667},
+                                      {"code":"FOUNDATION","name":"Macizo","scope":"PROFILE","unit":"UNIT","total":1,"done":0,"ratio":0},
+                                      {"code":"WIRING","name":"Tendido","scope":"WIRE_RUN","unit":"METRE","total":400.000,"done":100.5,"ratio":0.2513}],
+                        "elements":[{"id":"el-1","type":"PROFILE","code":"P-10","kp":17000,"orderInTrack":1,"enabled":true,"cells":{"POLE":{"state":"DONE","reportId":"r-0","reportCode":"PR-000001"}}},
+                                    {"id":"el-2","type":"PROFILE","code":"P-11","kp":17050.5,"orderInTrack":2,"enabled":true,
+                                     "cells":{"POLE":{"state":"DRAFT","reportId":"r-1"},"FOUNDATION":{"state":"PENDING"}}},
+                                    {"id":"el-3","type":"PROFILE","code":"P-12","kp":17525,"orderInTrack":3,"enabled":true,"cells":{"POLE":{"state":"ALGO_NUEVO"}}},
+                                    {"id":"el-4","type":"PROFILE","code":"P-13","enabled":false,"cells":{"POLE":{"state":"DONE"}}},
+                                    {"id":"c-1","type":"CANTILEVER","code":"M-1","enabled":true,"cells":{}}],
+                        "wireRuns":[{"id":"wr-1","code":"C-01","startKp":17000,"endKp":17400,"lengthM":400.000,"enabled":true,"system":"FLEXIBLE",
+                                     "metres":{"WIRING":{"done":100.5,"draft":50}}}]}""",
                 )
                 "/api/stock/materials" -> page(
                     if (page == 0) {

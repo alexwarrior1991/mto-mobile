@@ -6,6 +6,10 @@ import com.alejandro.mtomobile.core.auth.SessionState
 import com.alejandro.mtomobile.core.database.ExecutionPackageEntity
 import com.alejandro.mtomobile.core.database.LocalDataOwner
 import com.alejandro.mtomobile.core.database.OutboxDao
+import com.alejandro.mtomobile.core.database.ProgressDao
+import com.alejandro.mtomobile.core.database.TrackProgressEntity
+import com.alejandro.mtomobile.core.database.TrackStripEntity
+import kotlinx.serialization.json.Json
 import com.alejandro.mtomobile.core.database.StockDao
 import com.alejandro.mtomobile.core.database.StockMaterialEntity
 import com.alejandro.mtomobile.core.database.StockWarehouseEntity
@@ -88,7 +92,10 @@ class ProductionSynchronizer @Inject constructor(
     private val outboxDao: OutboxDao,
     private val stockApi: StockApi,
     private val stockDao: StockDao,
+    private val progressDao: ProgressDao,
 ) {
+    private val json = Json { ignoreUnknownKeys = true; explicitNulls = false }
+
     private val mutex = Mutex()
 
     private val _running = MutableStateFlow(false)
@@ -144,6 +151,40 @@ class ProductionSynchronizer @Inject constructor(
             referenceDao.replaceWireRuns(wireRuns.map { it.toEntity() })
         }
         launch { pullReports(scope) }
+        launch { pullProgress(scope, packages) }
+    }
+
+    /**
+     * El avance por vía de los paquetes del ámbito. La tira de cada vía (elemento a elemento) pesa: quien
+     * figura en algún equipo se la lleva entera, porque son pocas vías y es donde trabaja sin cobertura; quien
+     * lo ve todo (un encargado) trae el resumen de todas y la tira de la vía que abra ([refreshStrip]).
+     */
+    private suspend fun pullProgress(scope: Scope, packages: List<Long>) = coroutineScope {
+        val tracks = packages.map { pkg -> async { api.trackProgress(pkg) } }.awaitAll().flatten().distinctBy { it.trackId }
+        progressDao.replaceTracks(tracks.map { TrackProgressEntity(it.trackId, it.executionPackageId, it.ratio, json.encodeToString(it.activities)) })
+        if (!scope.limited) return@coroutineScope
+        val permits = Semaphore(DETAIL_PARALLELISM)
+        tracks.map { track -> async { permits.withPermit { storeStrip(track.trackId) } } }.awaitAll()
+    }
+
+    private suspend fun storeStrip(trackId: Long) {
+        try {
+            progressDao.saveStrip(TrackStripEntity(trackId, json.encodeToString(api.trackStrip(trackId)), clock.millis()))
+        } catch (_: ApiException.NotFound) {
+            // Una vía que dejó de tener nada que construir entre la lista y su tira.
+        }
+    }
+
+    /** La tira de una vía, pedida al abrirla. Sin cobertura se queda la que hubiera. */
+    suspend fun refreshStrip(trackId: Long): SyncOutcome = try {
+        storeStrip(trackId)
+        SyncOutcome.Success
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: ApiException) {
+        outcomeOf(e)
+    } catch (e: SerializationException) {
+        SyncOutcome.Failed("unreadable-response")
     }
 
     private suspend fun pullReports(scope: Scope) = coroutineScope {

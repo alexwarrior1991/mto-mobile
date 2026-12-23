@@ -24,7 +24,11 @@ import com.alejandro.mtomobile.feature.production.ui.ReportVehiclesScreen
 import com.alejandro.mtomobile.feature.production.ui.AddEntriesScreen
 import com.alejandro.mtomobile.feature.production.ui.NewReportRoute
 import com.alejandro.mtomobile.feature.production.ui.NewReportScreen
+import com.alejandro.mtomobile.feature.production.ui.ProgressRoute
+import com.alejandro.mtomobile.feature.production.ui.ProgressScreen
 import com.alejandro.mtomobile.feature.production.ui.ReportDetailRoute
+import com.alejandro.mtomobile.feature.production.ui.TrackProgressRoute
+import com.alejandro.mtomobile.feature.production.ui.TrackProgressScreen
 import com.alejandro.mtomobile.feature.production.ui.ReportDetailScreen
 import com.alejandro.mtomobile.feature.production.ui.ReportsRoute
 import com.alejandro.mtomobile.feature.production.ui.ReportsScreen
@@ -67,6 +71,7 @@ fun MtoApp(viewModel: MainViewModel) {
                             onBack = navController::popBackStack,
                             onOpenReport = { id -> navController.navigate(ReportDetailRoute(id)) },
                             onNewReport = { navController.navigate(NewReportRoute) },
+                            onOpenProgress = { navController.navigate(ProgressRoute) },
                         )
                     }
                     composable<ReportDetailRoute> {
@@ -78,6 +83,10 @@ fun MtoApp(viewModel: MainViewModel) {
                             onAddMaterial = { id -> navController.navigate(AddMaterialRoute(id)) },
                         )
                     }
+                    composable<ProgressRoute> {
+                        ProgressScreen(onBack = navController::popBackStack, onOpenTrack = { id -> navController.navigate(TrackProgressRoute(id)) })
+                    }
+                    composable<TrackProgressRoute> { TrackProgressScreen(onBack = navController::popBackStack) }
                     composable<ReportPeopleRoute> { ReportPeopleScreen(onBack = navController::popBackStack) }
                     composable<ReportVehiclesRoute> { ReportVehiclesScreen(onBack = navController::popBackStack) }
                     composable<AddMaterialRoute> { AddMaterialScreen(onBack = navController::popBackStack) }

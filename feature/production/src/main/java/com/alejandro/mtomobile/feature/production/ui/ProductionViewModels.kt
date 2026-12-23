@@ -4,8 +4,11 @@ import com.alejandro.mtomobile.feature.production.data.LocalRuleException
 import com.alejandro.mtomobile.feature.production.model.ActivityOption
 import com.alejandro.mtomobile.feature.production.model.ElementOption
 import com.alejandro.mtomobile.feature.production.model.ProgressRules
+import com.alejandro.mtomobile.feature.production.model.ReportStatus
 import com.alejandro.mtomobile.feature.production.model.TeamOption
 import com.alejandro.mtomobile.feature.production.model.TrackOption
+import com.alejandro.mtomobile.feature.production.model.TrackProgress
+import com.alejandro.mtomobile.feature.production.model.TrackStrip
 import com.alejandro.mtomobile.feature.production.model.WireRunOption
 import com.alejandro.mtomobile.feature.production.model.WorkShift
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -43,6 +46,9 @@ data class ReportsUiState(
     val sync: SyncStatus = SyncStatus(),
     val online: Boolean = true,
     val canWrite: Boolean = false,
+    /** Quien supervisa puede quedarse solo con los partes que esperan su revisión. */
+    val canSupervise: Boolean = false,
+    val onlySubmitted: Boolean = false,
 )
 
 @HiltViewModel
@@ -52,10 +58,20 @@ class ReportsViewModel @Inject constructor(
 ) : ViewModel() {
 
     /** La lista sale de la base del dispositivo; la red solo decide lo que dice la barra de estado. */
+    private val onlySubmitted = MutableStateFlow(false)
+
+    private val access = combine(repository.canWrite, repository.canSupervise, onlySubmitted) { write, supervise, only -> Triple(write, supervise, only && supervise) }
+
     val uiState: StateFlow<ReportsUiState> =
-        combine(repository.reports, repository.syncStatus, connectivity.isOnline, repository.canWrite) { reports, sync, online, canWrite ->
-            ReportsUiState(loading = false, reports = reports, sync = sync, online = online, canWrite = canWrite)
+        combine(repository.reports, repository.syncStatus, connectivity.isOnline, access) { reports, sync, online, (canWrite, canSupervise, only) ->
+            ReportsUiState(
+                loading = false,
+                reports = if (only) reports.filter { it.status == ReportStatus.SUBMITTED } else reports,
+                sync = sync, online = online, canWrite = canWrite, canSupervise = canSupervise, onlySubmitted = only,
+            )
         }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), ReportsUiState())
+
+    fun onOnlySubmitted(only: Boolean) = onlySubmitted.update { only }
 
     fun onRefresh() = repository.refresh()
 }
@@ -63,7 +79,7 @@ class ReportsViewModel @Inject constructor(
 sealed interface ReportDetailUiState {
     data object Loading : ReportDetailUiState
     data object NotFound : ReportDetailUiState
-    data class Loaded(val report: ReportDetail, val canWrite: Boolean, val canAddMaterial: Boolean = false) : ReportDetailUiState
+    data class Loaded(val report: ReportDetail, val canWrite: Boolean, val canAddMaterial: Boolean = false, val canSupervise: Boolean = false) : ReportDetailUiState
 }
 
 @HiltViewModel
@@ -72,9 +88,10 @@ class ReportDetailViewModel @Inject constructor(private val repository: Producti
     /** El id llega con la ruta y sobrevive a que el sistema mate el proceso. */
     val reportId: String = checkNotNull(savedStateHandle[REPORT_ID])
 
-    val uiState: StateFlow<ReportDetailUiState> = combine(repository.report(reportId), repository.canWrite, repository.canAddMaterial) { report, canWrite, material ->
-        if (report == null) ReportDetailUiState.NotFound else ReportDetailUiState.Loaded(report, canWrite, material)
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), ReportDetailUiState.Loading)
+    val uiState: StateFlow<ReportDetailUiState> =
+        combine(repository.report(reportId), repository.canWrite, repository.canAddMaterial, repository.canSupervise) { report, canWrite, material, supervise ->
+            if (report == null) ReportDetailUiState.NotFound else ReportDetailUiState.Loaded(report, canWrite, material, supervise)
+        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), ReportDetailUiState.Loading)
 
     /** Lo que el dispositivo no deja hacer, dicho una vez. */
     private val _refusals = Channel<LocalRuleException.Rule>(Channel.BUFFERED)
@@ -87,6 +104,10 @@ class ReportDetailViewModel @Inject constructor(private val repository: Producti
     fun onRemoveMaterial(lineId: String) = write { repository.removeMaterial(reportId, lineId) }
 
     fun onSubmit() = write { repository.submit(reportId) }
+
+    fun onApprove() = write { repository.approve(reportId) }
+
+    fun onReject(reason: String) = write { repository.reject(reportId, reason) }
 
     fun onDiscard(operationId: Long) = write { repository.discard(operationId) }
 
@@ -309,5 +330,53 @@ class AddEntriesViewModel @Inject constructor(private val repository: Production
             val metres = ProgressRules.parseDecimal(state.metres) ?: return EntryFormProblem.BAD_METRES
             return EntryFormProblem.BAD_METRES.takeIf { metres.signum() <= 0 || !ProgressRules.fitsColumn(metres) }
         }
+    }
+}
+
+data class ProgressUiState(val loading: Boolean = true, val tracks: List<TrackProgress> = emptyList(), val sync: SyncStatus = SyncStatus(), val online: Boolean = true)
+
+/** El avance por vía: lo último que se trajo, con cobertura o sin ella. */
+@HiltViewModel
+class ProgressViewModel @Inject constructor(private val repository: ProductionRepository, connectivity: ConnectivityMonitor) : ViewModel() {
+
+    val uiState: StateFlow<ProgressUiState> = combine(repository.trackProgress, repository.syncStatus, connectivity.isOnline) { tracks, sync, online ->
+        ProgressUiState(false, tracks, sync, online)
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), ProgressUiState())
+
+    fun onRefresh() = repository.refresh()
+}
+
+data class TrackProgressUiState(
+    val loading: Boolean = true,
+    val track: TrackProgress? = null,
+    val strip: TrackStrip? = null,
+    val refreshing: Boolean = false,
+    /** La última petición de la tira no llegó: se ve la guardada, si la hay. */
+    val stale: Boolean = false,
+)
+
+/** La tira de una vía. Se enseña la guardada en el acto y se pide la de ahora; si no llega, se dice de cuándo es la que se ve. */
+@HiltViewModel
+class TrackProgressViewModel @Inject constructor(private val repository: ProductionRepository, savedStateHandle: SavedStateHandle) : ViewModel() {
+
+    private val trackId: Long = checkNotNull(savedStateHandle[TRACK_ID])
+    private val fetch = MutableStateFlow(false to false)
+
+    val uiState: StateFlow<TrackProgressUiState> = combine(repository.trackProgress, repository.trackStrip(trackId), fetch) { tracks, strip, (refreshing, stale) ->
+        TrackProgressUiState(false, tracks.firstOrNull { it.trackId == trackId }, strip, refreshing, stale)
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), TrackProgressUiState())
+
+    init {
+        onRefresh()
+    }
+
+    fun onRefresh() {
+        if (fetch.value.first) return
+        fetch.value = true to false
+        viewModelScope.launch { fetch.value = false to !repository.refreshTrackStrip(trackId) }
+    }
+
+    companion object {
+        const val TRACK_ID = "trackId"
     }
 }

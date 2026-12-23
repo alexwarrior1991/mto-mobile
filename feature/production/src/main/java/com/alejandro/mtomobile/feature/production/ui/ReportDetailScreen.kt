@@ -76,6 +76,9 @@ fun ReportDetailScreen(
                     actions = ReportActions(
                         canEdit = current.canWrite && current.report.editable,
                         canAddMaterial = current.canAddMaterial && current.report.editable,
+                        canReview = current.canSupervise && current.report.reviewable,
+                        onApprove = viewModel::onApprove,
+                        onReject = viewModel::onReject,
                         onAddEntries = { onAddEntries(viewModel.reportId) },
                         onEditPeople = { onEditPeople(viewModel.reportId) },
                         onEditVehicles = { onEditVehicles(viewModel.reportId) },
@@ -98,6 +101,10 @@ internal data class ReportActions(
     val canEdit: Boolean = false,
     /** Además de poder editar, hace falta el catálogo del almacén en el dispositivo (`stock-read`). */
     val canAddMaterial: Boolean = false,
+    /** Quien supervisa, sobre un parte enviado que el servicio ya tiene. */
+    val canReview: Boolean = false,
+    val onApprove: () -> Unit = {},
+    val onReject: (String) -> Unit = {},
     val onEditPeople: () -> Unit = {},
     val onEditVehicles: () -> Unit = {},
     val onAddMaterial: () -> Unit = {},
@@ -123,6 +130,7 @@ internal fun rememberRefusalText(): (LocalRuleException.Rule) -> String {
         LocalRuleException.Rule.TOO_MANY_VEHICLES to stringResource(R.string.production_rule_too_many_vehicles, ProductionOutbox.MAX_VEHICLES),
         LocalRuleException.Rule.UNKNOWN_MATERIAL to stringResource(R.string.production_rule_unknown_material),
         LocalRuleException.Rule.NOT_REMOVABLE to stringResource(R.string.production_rule_not_removable),
+        LocalRuleException.Rule.NOT_REVIEWABLE to stringResource(R.string.production_rule_not_reviewable),
     )
     return { texts.getValue(it) }
 }
@@ -132,6 +140,24 @@ internal fun ReportDetailContent(report: ReportDetail, actions: ReportActions = 
     var confirmSubmit by remember { mutableStateOf(false) }
     var editNotes by remember { mutableStateOf(false) }
     var removing by remember { mutableStateOf<ReportEntry?>(null) }
+    var confirmApprove by remember { mutableStateOf(false) }
+    var rejecting by remember { mutableStateOf(false) }
+
+    if (confirmApprove) {
+        AlertDialog(
+            onDismissRequest = { confirmApprove = false },
+            title = { Text(stringResource(R.string.production_approve_title)) },
+            text = { Text(stringResource(R.string.production_approve_text)) },
+            confirmButton = { TextButton(onClick = { confirmApprove = false; actions.onApprove() }) { Text(stringResource(R.string.production_approve)) } },
+            dismissButton = { TextButton(onClick = { confirmApprove = false }) { Text(stringResource(R.string.production_cancel)) } },
+        )
+    }
+    if (rejecting) {
+        RejectDialog(onDismiss = { rejecting = false }) { reason ->
+            rejecting = false
+            actions.onReject(reason)
+        }
+    }
 
     if (confirmSubmit) {
         AlertDialog(
@@ -221,6 +247,10 @@ internal fun ReportDetailContent(report: ReportDetail, actions: ReportActions = 
         if (actions.canAddMaterial) OutlinedButton(onClick = actions.onAddMaterial, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.production_add_material)) }
         report.notes?.takeIf(String::isNotBlank)?.let { Section(stringResource(R.string.production_section_notes), empty = false) { Text(it, style = MaterialTheme.typography.bodyMedium) } }
         report.incidents?.takeIf(String::isNotBlank)?.let { Section(stringResource(R.string.production_section_incidents), empty = false) { Text(it, style = MaterialTheme.typography.bodyMedium) } }
+        if (actions.canReview) {
+            Button(onClick = { confirmApprove = true }, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.production_approve)) }
+            OutlinedButton(onClick = { rejecting = true }, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.production_reject)) }
+        }
         if (actions.canEdit) {
             OutlinedButton(onClick = { editNotes = true }, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.production_edit_notes)) }
             // Con algo rechazado no se envía: iría sin lo que la persona cree que lleva.
@@ -252,6 +282,8 @@ private fun ProblemCard(problem: SyncProblem, actions: ReportActions) {
             ChangeKind.REPLACE_VEHICLES -> R.string.production_change_vehicles
             ChangeKind.ADD_MATERIAL -> R.string.production_change_material
             ChangeKind.DELETE_MATERIAL -> R.string.production_change_remove_material
+            ChangeKind.APPROVE -> R.string.production_change_approve
+            ChangeKind.REJECT -> R.string.production_change_reject
             ChangeKind.UNKNOWN -> R.string.production_unknown
         },
     )
@@ -266,6 +298,26 @@ private fun ProblemCard(problem: SyncProblem, actions: ReportActions) {
         }
     }
 }
+
+/** Rechazar pide su motivo: es lo que lee el equipo para corregir el parte. */
+@Composable
+private fun RejectDialog(onDismiss: () -> Unit, onReject: (String) -> Unit) {
+    var reason by rememberSaveable { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.production_reject_title)) },
+        text = {
+            OutlinedTextField(
+                reason, { if (it.length <= MAX_REASON) reason = it }, label = { Text(stringResource(R.string.production_reject_reason)) },
+                supportingText = { Text(stringResource(R.string.production_reject_text)) }, minLines = 3, modifier = Modifier.fillMaxWidth(),
+            )
+        },
+        confirmButton = { TextButton(onClick = { onReject(reason) }, enabled = reason.isNotBlank()) { Text(stringResource(R.string.production_reject)) } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.production_cancel)) } },
+    )
+}
+
+private const val MAX_REASON = 500
 
 @Composable
 private fun NotesDialog(notes: String, incidents: String, onDismiss: () -> Unit, onSave: (String, String) -> Unit) {

@@ -105,6 +105,8 @@ data class ReportDetail(
     val vehicleIds: List<String> = emptyList(),
     /** Un borrador que aún no se ha mandado enviar: se puede escribir en él. */
     val editable: Boolean = false,
+    /** Enviado, ya en el servicio y sin nada a medias aquí: quien supervisa lo puede aprobar o rechazar. */
+    val reviewable: Boolean = false,
     /** Se ha pedido enviarlo y el envío aún no ha llegado al servicio. */
     val submitting: Boolean = false,
     /** Lo que el servicio rechazó, con su motivo. */
@@ -112,7 +114,7 @@ data class ReportDetail(
 )
 
 /** Qué se intentó: lo que la pantalla sabe decir de una operación de la cola. */
-enum class ChangeKind { CREATE_REPORT, ADD_ENTRIES, SAVE_NOTES, DELETE_ENTRY, SUBMIT, REPLACE_PEOPLE, REPLACE_VEHICLES, ADD_MATERIAL, DELETE_MATERIAL, UNKNOWN }
+enum class ChangeKind { CREATE_REPORT, ADD_ENTRIES, SAVE_NOTES, DELETE_ENTRY, SUBMIT, REPLACE_PEOPLE, REPLACE_VEHICLES, ADD_MATERIAL, DELETE_MATERIAL, APPROVE, REJECT, UNKNOWN }
 
 /** Un cambio que el servicio rechazó: su código (`PRG-001`, `RPT-001`, `SCP-403`…) y lo que dijo. */
 data class SyncProblem(val operationId: Long, val kind: ChangeKind, val code: String?, val message: String?)
@@ -142,3 +144,35 @@ data class SyncStatus(
 data class Option(val id: String, val label: String)
 
 data class MaterialOption(val id: String, val label: String, val unit: String?)
+
+/** Lo hecho de una actividad en una vía: lo que da el servicio, sin calcular nada aquí. */
+data class ActivityProgress(val code: String, val name: String, val total: BigDecimal?, val done: BigDecimal?, val ratio: BigDecimal?, val inMetres: Boolean = false)
+
+data class TrackProgress(val trackId: Long, val label: String, val packageLabel: String?, val ratio: BigDecimal?, val activities: List<ActivityProgress>)
+
+/** El estado de una celda de la tira: una actividad sobre un elemento. Uno que no se conoce se pinta como pendiente. */
+enum class CellState {
+    DONE, DRAFT, PENDING;
+
+    companion object {
+        fun of(value: String?): CellState = entries.firstOrNull { it.name == value } ?: PENDING
+    }
+}
+
+/** Una fila de la tira: una actividad sobre los elementos de un tipo, en el orden físico de la vía. Sin celda, no le aplica. */
+data class StripRow(val activity: ActivityProgress, val cells: List<CellState?>)
+
+/** Los elementos de un tipo (perfiles, ménsulas…) con sus filas; el primero y el último, para situarse. */
+data class StripGroup(val type: String, val count: Int, val first: String, val last: String, val rows: List<StripRow>)
+
+data class WireRunMetres(val activity: String, val done: BigDecimal, val draft: BigDecimal)
+
+data class WireRunProgress(val code: String, val startKp: BigDecimal?, val endKp: BigDecimal?, val lengthM: BigDecimal?, val metres: List<WireRunMetres>)
+
+data class TrackStrip(
+    val ratio: BigDecimal?,
+    val activities: List<ActivityProgress>,
+    val groups: List<StripGroup>,
+    val wireRuns: List<WireRunProgress>,
+    val fetchedAt: Instant,
+)

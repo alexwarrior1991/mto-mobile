@@ -251,3 +251,11 @@ data class SyncStateEntity(
 /** De quién son los datos guardados: si entra otra persona, se borran antes de traer los suyos. */
 @Entity(tableName = "data_owner")
 data class DataOwnerEntity(@PrimaryKey val id: Int = 1, val userId: String)
+
+/** El avance de una vía, como lo resume el servicio: su total y lo de cada actividad (en JSON, tal como llegó). */
+@Entity(tableName = "track_progress", indices = [Index("executionPackageId")])
+data class TrackProgressEntity(@PrimaryKey val trackId: Long, val executionPackageId: Long?, val ratio: BigDecimal?, val activities: String)
+
+/** La tira de una vía (qué tiene hecho cada elemento y cada cantón), en JSON, con cuándo se trajo. */
+@Entity(tableName = "track_strip")
+data class TrackStripEntity(@PrimaryKey val trackId: Long, val json: String, val fetchedAt: Long)

@@ -4,6 +4,18 @@ import com.alejandro.mtomobile.core.auth.Session
 import com.alejandro.mtomobile.core.auth.SessionManager
 import com.alejandro.mtomobile.core.auth.SessionState
 import com.alejandro.mtomobile.core.database.OutboxDao
+import com.alejandro.mtomobile.core.database.ProgressDao
+import com.alejandro.mtomobile.feature.production.model.ActivityProgress
+import com.alejandro.mtomobile.feature.production.model.CellState
+import com.alejandro.mtomobile.feature.production.model.StripGroup
+import com.alejandro.mtomobile.feature.production.model.StripRow
+import com.alejandro.mtomobile.feature.production.model.TrackProgress
+import com.alejandro.mtomobile.feature.production.model.TrackStrip
+import com.alejandro.mtomobile.feature.production.model.WireRunMetres
+import com.alejandro.mtomobile.feature.production.model.WireRunProgress
+import com.alejandro.mtomobile.feature.production.remote.ActivityCountDto
+import com.alejandro.mtomobile.feature.production.remote.TrackStripDto
+import kotlinx.serialization.json.Json
 import com.alejandro.mtomobile.core.database.StockDao
 import com.alejandro.mtomobile.feature.production.model.MaterialOption
 import com.alejandro.mtomobile.feature.production.model.Option
@@ -57,6 +69,38 @@ fun interface PushRequester {
 
 private const val SCOPE_WIRE_RUN = "WIRE_RUN"
 private const val MATERIAL_LIMIT = 30
+private const val UNIT_METRE = "METRE"
+private const val SCOPE_WIRE = "WIRE_RUN"
+
+/** La tira tal como la da el servicio, repartida para pintarla: aquí no se cuenta nada, solo se agrupa por tipo. */
+internal fun TrackStripDto.toStrip(fetchedAt: Instant): TrackStrip {
+    val progress = activities.map { ActivityProgress(it.code, it.name.ifEmpty { it.code }, it.total, it.done, it.ratio, it.unit == UNIT_METRE) }
+    val byCode = progress.associateBy { it.code }
+    val groups = elements.filter { it.enabled }.groupBy { it.type }.map { (type, members) ->
+        StripGroup(
+            type = type,
+            count = members.size,
+            first = members.first().code,
+            last = members.last().code,
+            // Una fila por actividad de ese tipo que le aplique a alguno, en el orden de las actividades.
+            rows = activities.filter { it.scope == type }.map { activity -> StripRow(byCode.getValue(activity.code), members.map { m -> m.cells[activity.code]?.let { CellState.of(it.state) } }) }
+                .filter { row -> row.cells.any { it != null } },
+        )
+    }
+    val wire = activities.filter { it.scope == SCOPE_WIRE }
+    return TrackStrip(
+        ratio = ratio,
+        activities = progress,
+        groups = groups,
+        wireRuns = wireRuns.filter { it.enabled }.map { run ->
+            WireRunProgress(
+                run.code, run.startKp, run.endKp, run.lengthM,
+                wire.mapNotNull { activity -> run.metres[activity.code]?.let { WireRunMetres(activity.name.ifEmpty { activity.code }, it.done ?: BigDecimal.ZERO, it.draft ?: BigDecimal.ZERO) } },
+            )
+        },
+        fetchedAt = fetchedAt,
+    )
+}
 
 /**
  * Lo que las pantallas de producción leen. **Siempre de la base del dispositivo**, nunca de la red: con
@@ -74,7 +118,10 @@ class ProductionRepository @Inject constructor(
     private val sessions: SessionManager,
     private val pushRequester: PushRequester,
     private val stockDao: StockDao,
+    private val progressDao: ProgressDao,
 ) {
+    private val json = Json { ignoreUnknownKeys = true; explicitNulls = false }
+
     val reports: Flow<List<ReportSummary>> = combine(reportDao.reports(), outboxDao.countsByReport()) { rows, counts ->
         val byReport = counts.associateBy { it.reportId }
         rows.map { it.toSummary(byReport[it.id]) }
@@ -145,6 +192,41 @@ class ProductionRepository @Inject constructor(
             runs.filter { it.enabled && ProgressRules.appliesToWireRun(activity.wireSystems, it.system) }
                 .map { WireRunOption(it.id, it.code, it.startKp, it.endKp, it.lengthM) }
         }
+
+    /** Aprobar y rechazar es de quien supervisa, que además escribe: los dos permisos, como en el servicio. */
+    val canSupervise: Flow<Boolean> = session.map { it?.hasAll(ProductionSynchronizer.PRODUCTION_API, "production-supervise", "production-write") == true }
+
+    suspend fun approve(reportId: String) = outbox.approve(reportId).also { pushRequester.requestPush() }
+
+    suspend fun reject(reportId: String, reason: String) = outbox.reject(reportId, reason).also { pushRequester.requestPush() }
+
+    /** El avance de cada vía, como lo da el servicio, con sus nombres. */
+    val trackProgress: Flow<List<TrackProgress>> = combine(
+        progressDao.tracks(), referenceDao.tracks(), referenceDao.executionPackages(), referenceDao.activities(),
+    ) { rows, tracks, packages, activities ->
+        val trackNames = tracks.associate { it.id to it.name }
+        val packageNames = packages.associate { it.id to it.name }
+        val byCode = activities.associateBy { it.code }
+        rows.map { row ->
+            TrackProgress(
+                trackId = row.trackId,
+                label = trackNames[row.trackId] ?: "#${row.trackId}",
+                packageLabel = row.executionPackageId?.let { packageNames[it] ?: "#$it" },
+                ratio = row.ratio,
+                activities = runCatching { json.decodeFromString<List<ActivityCountDto>>(row.activities) }.getOrDefault(emptyList())
+                    .sortedBy { byCode[it.activityCode]?.sortOrder ?: Int.MAX_VALUE }
+                    .map { ActivityProgress(it.activityCode, byCode[it.activityCode]?.name ?: it.activityCode, it.total, it.done, it.ratio, byCode[it.activityCode]?.unit == UNIT_METRE) },
+            )
+        }.sortedWith(compareBy({ it.packageLabel.orEmpty() }, { it.label }))
+    }
+
+    /** La tira de una vía guardada en el dispositivo, o `null` si aún no se ha traído. */
+    fun trackStrip(trackId: Long): Flow<TrackStrip?> = progressDao.strip(trackId).map { stored ->
+        stored?.let { runCatching { json.decodeFromString<TrackStripDto>(it.json) }.getOrNull()?.toStrip(Instant.ofEpochMilli(it.fetchedAt)) }
+    }
+
+    /** Vuelve a pedir la tira de una vía. Devuelve si llegó; si no, se sigue viendo la que hubiera. */
+    suspend fun refreshTrackStrip(trackId: Long): Boolean = synchronizer.refreshStrip(trackId) is SyncOutcome.Success
 
     /** Quien puede estar en un parte: todo el que figura en algún equipo de construcción activo. */
     val personOptions: Flow<List<Option>> = referenceDao.teams().map { teams ->
@@ -261,6 +343,7 @@ internal fun ReportWithDetail.toDetail(
         executionPackageId = report.executionPackageId,
         vehicleIds = vehicles.map { it.vehicleId },
         editable = report.status == ProductionOutbox.STATUS_DRAFT && !submitting,
+        reviewable = report.status == ProductionOutbox.STATUS_SUBMITTED && report.serverId != null && operations.isEmpty(),
         submitting = submitting && report.status == ProductionOutbox.STATUS_DRAFT,
         problems = operations.filter { it.state == PendingOperationEntity.STATE_REJECTED }.map {
             SyncProblem(it.id, ChangeKind.entries.firstOrNull { kind -> kind.name == it.kind } ?: ChangeKind.UNKNOWN, it.errorCode, it.errorMessage)

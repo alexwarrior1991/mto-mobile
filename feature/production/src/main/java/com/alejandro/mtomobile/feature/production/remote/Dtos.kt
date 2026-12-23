@@ -249,3 +249,68 @@ data class StockMaterialDto(val id: String, val code: String = "", val name: Str
 
 @Serializable
 data class StockWarehouseDto(val id: String, val code: String = "", val name: String = "")
+
+@Serializable
+data class RejectBody(val reason: String)
+
+/* El avance. Los estados y las unidades, como la cadena leída: uno nuevo en el servicio no rompe la lectura. */
+
+@Serializable
+data class ActivityCountDto(val activityCode: String, val total: Decimal? = null, val done: Decimal? = null, val ratio: Decimal? = null)
+
+@Serializable
+data class TrackProgressSummaryDto(
+    val trackId: Long,
+    val executionPackageId: Long? = null,
+    val ratio: Decimal? = null,
+    val activities: List<ActivityCountDto> = emptyList(),
+)
+
+/** La tira de una vía: lo que tiene hecho cada elemento (una celda por actividad que le aplica) y cada cantón. */
+@Serializable
+data class TrackStripDto(
+    val trackId: Long,
+    val executionPackageId: Long? = null,
+    val ratio: Decimal? = null,
+    val activities: List<StripActivityDto> = emptyList(),
+    val elements: List<StripElementDto> = emptyList(),
+    val wireRuns: List<StripWireRunDto> = emptyList(),
+)
+
+@Serializable
+data class StripActivityDto(
+    val code: String,
+    val name: String = "",
+    val scope: String = "",
+    val unit: String = "",
+    val total: Decimal? = null,
+    val done: Decimal? = null,
+    val ratio: Decimal? = null,
+)
+
+@Serializable
+data class StripCellDto(val state: String = "", val reportId: String? = null, val reportCode: String? = null)
+
+@Serializable
+data class StripElementDto(
+    val id: String,
+    val type: String = "",
+    val code: String = "",
+    val kp: Decimal? = null,
+    val enabled: Boolean = true,
+    val cells: Map<String, StripCellDto> = emptyMap(),
+)
+
+@Serializable
+data class StripMetresDto(val done: Decimal? = null, val draft: Decimal? = null)
+
+@Serializable
+data class StripWireRunDto(
+    val id: String,
+    val code: String = "",
+    val startKp: Decimal? = null,
+    val endKp: Decimal? = null,
+    val lengthM: Decimal? = null,
+    val enabled: Boolean = true,
+    val metres: Map<String, StripMetresDto> = emptyMap(),
+)

@@ -12,7 +12,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.Card
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Switch
+import androidx.compose.ui.semantics.Role
 import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
@@ -48,14 +51,28 @@ import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
 
 @Composable
-fun ReportsScreen(onBack: () -> Unit, onOpenReport: (String) -> Unit, onNewReport: () -> Unit, viewModel: ReportsViewModel = hiltViewModel()) {
+fun ReportsScreen(
+    onBack: () -> Unit,
+    onOpenReport: (String) -> Unit,
+    onNewReport: () -> Unit,
+    onOpenProgress: () -> Unit = {},
+    viewModel: ReportsViewModel = hiltViewModel(),
+) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
-    ReportsContent(state, onBack, viewModel::onRefresh, onOpenReport, onNewReport)
+    ReportsContent(state, onBack, viewModel::onRefresh, onOpenReport, onNewReport, onOpenProgress, viewModel::onOnlySubmitted)
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun ReportsContent(state: ReportsUiState, onBack: () -> Unit, onRefresh: () -> Unit, onOpenReport: (String) -> Unit, onNewReport: () -> Unit = {}) {
+private fun ReportsContent(
+    state: ReportsUiState,
+    onBack: () -> Unit,
+    onRefresh: () -> Unit,
+    onOpenReport: (String) -> Unit,
+    onNewReport: () -> Unit = {},
+    onOpenProgress: () -> Unit = {},
+    onOnlySubmitted: (Boolean) -> Unit = {},
+) {
     Scaffold(
         floatingActionButton = {
             // Un parte nuevo se abre también sin cobertura: se guarda aquí y sale cuando haya red.
@@ -63,6 +80,7 @@ private fun ReportsContent(state: ReportsUiState, onBack: () -> Unit, onRefresh:
         },
         topBar = {
             ProductionTopBar(stringResource(R.string.production_reports_title), onBack) {
+                TextButton(onClick = onOpenProgress) { Text(stringResource(R.string.production_progress_title), color = MaterialTheme.colorScheme.onPrimary) }
                 TextButton(onClick = onRefresh, enabled = !state.sync.running) {
                     Text(stringResource(R.string.production_refresh), color = MaterialTheme.colorScheme.onPrimary)
                 }
@@ -71,6 +89,16 @@ private fun ReportsContent(state: ReportsUiState, onBack: () -> Unit, onRefresh:
     ) { padding ->
         Column(Modifier.fillMaxSize().padding(padding)) {
             SyncBar(state.sync, state.online)
+            if (state.canSupervise) {
+                // Quien supervisa: de un toque, solo lo que espera su revisión.
+                Row(
+                    modifier = Modifier.fillMaxWidth().toggleable(value = state.onlySubmitted, onValueChange = onOnlySubmitted, role = Role.Switch).padding(horizontal = 16.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(stringResource(R.string.production_only_submitted), style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+                    Switch(checked = state.onlySubmitted, onCheckedChange = null)
+                }
+            }
             PullToRefreshBox(isRefreshing = state.sync.running, onRefresh = onRefresh, modifier = Modifier.fillMaxSize()) {
                 if (state.reports.isEmpty() && !state.loading) {
                     // Dentro de una lista para que el gesto de actualizar funcione también con la pantalla vacía.
@@ -116,7 +144,7 @@ internal fun ProductionTopBar(title: String, onBack: () -> Unit, actions: @Compo
 
 /** De cuándo es lo que se ve: es lo primero que alguien sin cobertura necesita saber. */
 @Composable
-private fun SyncBar(sync: SyncStatus, online: Boolean) {
+internal fun SyncBar(sync: SyncStatus, online: Boolean) {
     val last = sync.lastSyncedAt?.let { formatInstant(it) }
     val text = when {
         sync.running -> stringResource(R.string.production_sync_running)

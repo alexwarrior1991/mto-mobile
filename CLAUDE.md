@@ -137,6 +137,16 @@ añade su `:feature:<módulo>`.
     `APPEND_OR_REPLACE`: detrás de la que esté corriendo). Los tests ponen el suyo.
   - **Cerrar sesión con algo en la cola se pregunta antes** (borra lo del dispositivo). Una sesión caducada no borra
     nada.
+- **Aprobar y rechazar pasan por la misma cola** y piden `production-supervise` **y** `production-write`, como en
+  el servicio. Solo se revisa un parte enviado que el servicio ya tiene y sin nada a medias en el dispositivo
+  (`reviewable`). El dispositivo lo enseña ya aprobado, o en borrador con su motivo; si la respuesta se perdió, el
+  409 del reintento es «ya está hecho» solo si el parte quedó como se pidió (aprobado; o rechazado con ese mismo
+  motivo). Descartar una revisión que el servicio no aceptó devuelve el parte a enviado y lo vuelve a traer.
+- **El avance no se calcula aquí: se pinta lo que da el servicio** (`track_progress`, el resumen de cada vía, y
+  `track_strip`, la tira de una vía, guardada como JSON con cuándo se trajo). La tira pesa: quien figura en algún
+  equipo se lleva la de sus vías al sincronizar; quien lo ve todo trae el resumen de todas y la tira de la vía que
+  abre (`refreshStrip`). Sin cobertura se ve la guardada, y la pantalla dice de cuándo es. Un estado de celda que no
+  se conoce se pinta como pendiente; una fila de la tira se dibuja en un solo `Canvas`, no una casilla por elemento.
 - **Las reglas del servicio se copian solo para no ofrecer lo que va a rechazar** (`ProgressRules`: qué elemento
   admite una actividad, `WorkElement.admits`; dónde se ancla la catenaria; a qué tramos aplica una actividad de
   tendido; un parte por equipo, fecha y turno), porque sin cobertura no se le puede preguntar. Decide el servicio:

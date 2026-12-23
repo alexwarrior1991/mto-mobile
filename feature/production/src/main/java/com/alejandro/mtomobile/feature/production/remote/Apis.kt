@@ -83,6 +83,19 @@ interface ProductionApi {
     @DELETE("api/production/daily-reports/{id}/materials/{lineId}")
     suspend fun deleteMaterial(@Path("id") id: String, @Path("lineId") lineId: String)
 
+    /** Aprobar y rechazar son de quien supervisa (`production-supervise` y `production-write`). */
+    @POST("api/production/daily-reports/{id}/approve")
+    suspend fun approve(@Path("id") id: String): ReportDto
+
+    @POST("api/production/daily-reports/{id}/reject")
+    suspend fun reject(@Path("id") id: String, @Body body: RejectBody): ReportDto
+
+    @GET("api/production/progress/tracks")
+    suspend fun trackProgress(@Query("executionPackageId") executionPackageId: Long): List<TrackProgressSummaryDto>
+
+    @GET("api/production/tracks/{trackId}/progress")
+    suspend fun trackStrip(@Path("trackId") trackId: Long): TrackStripDto
+
     @POST("api/production/daily-reports/{id}/submit")
     suspend fun submit(@Path("id") id: String): ReportDto
 
