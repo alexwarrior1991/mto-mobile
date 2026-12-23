@@ -39,22 +39,105 @@ se borra todo; si entra otra persona, también.
 
 ## Probar en local
 
-1. Abre el proyecto en Android Studio y deja que sincronice Gradle.
-2. Levanta la plataforma: `cd ../mto-platform && docker compose --profile all up -d && ./keycloak/apply-partials.sh`.
-3. El dispositivo tiene que resolver `auth.mto.local` hacia tu máquina, porque los servicios solo aceptan
-   tokens con ese emisor y la entrada ocurre en el navegador del dispositivo:
-   - **Emulador**: arráncalo con el sistema escribible y añade la línea a su fichero de hosts.
+Hace falta Android Studio, Docker y los repositorios del dominio como carpetas hermanas (`mto-platform` y los
+servicios). Los pasos 1 a 5 se hacen una vez; después basta con el 2 (si la plataforma está parada), arrancar
+el emulador como en el 5 y el 6.
 
-     ```bash
-     emulator -avd <nombre> -writable-system
-     ```
+### 1. Traer el código
 
-     ```bash
-     adb root && adb remount && adb shell "echo '10.0.2.2 auth.mto.local' >> /system/etc/hosts"
-     ```
+```bash
+cd mto-platform && git checkout master && git pull
+```
 
-   - **Dispositivo real**: que su DNS (el del router, por ejemplo) resuelva `auth.mto.local` a la IP de tu máquina.
-4. Pulsa Run. Usuarios de desarrollo: los de `mto-platform`, contraseña `local`.
+```bash
+cd ../mto-mobile && git checkout master && git pull
+```
+
+### 2. Levantar la plataforma
+
+Con Docker en marcha, desde `mto-platform`:
+
+```bash
+docker compose --profile all up -d && ./keycloak/apply-partials.sh
+```
+
+`apply-partials.sh` no es opcional, tampoco con la plataforma ya levantada de antes: crea en Keycloak el
+cliente `mto-mobile` y da a los usuarios de desarrollo el rol por defecto del realm, con `offline_access`.
+Sin él la entrada acaba en «No se ha podido completar la entrada (not_allowed)».
+
+### 3. Abrir el proyecto
+
+1. En Android Studio, **File > Open** y la carpeta `mto-mobile`.
+2. Espera a que termine la sincronización de Gradle. La primera vez descarga las dependencias y tarda
+   varios minutos.
+3. Si se queja de la versión de Java: **Settings > Build, Execution, Deployment > Build Tools > Gradle >
+   Gradle JDK**, y un JDK 21 o posterior (el CI usa el 25).
+
+### 4. Crear el emulador
+
+1. **Tools > Device Manager > + > Create Virtual Device**.
+2. Un teléfono cualquiera (un Pixel 8, por ejemplo), con Android 8 (API 26) o posterior.
+3. La imagen del sistema, una **«Google APIs»** y no «Google Play»: las de Google Play no dejan ser root, y
+   el paso 5 lo necesita.
+4. Un nombre sin espacios, por ejemplo `mto`.
+
+### 5. Que el emulador encuentre Keycloak
+
+Los servicios solo aceptan tokens emitidos por `auth.mto.local`, y la entrada ocurre en el navegador del
+dispositivo, así que el dispositivo tiene que resolver ese nombre hacia tu máquina (`10.0.2.2` desde el
+emulador). No vale cambiar `mto.issuerUri` a `10.0.2.2`: se entraría, pero cada llamada sería un 401.
+
+`emulator` y `adb` están en el SDK de Android (`emulator/` y `platform-tools/`; la ruta del SDK, en
+**Settings > Languages & Frameworks > Android SDK**).
+
+1. Cierra el emulador si está abierto y arráncalo con el sistema escribible:
+
+   ```bash
+   emulator -avd mto -writable-system
+   ```
+
+2. Con el emulador arrancado, en otra terminal:
+
+   ```bash
+   adb root && adb remount && adb shell "echo '10.0.2.2 auth.mto.local' >> /system/etc/hosts"
+   ```
+
+   Si `adb remount` pide reiniciar, `adb reboot` y se repite la orden.
+3. Para comprobarlo, abre Chrome en el emulador y entra en `http://auth.mto.local:8082`: sale Keycloak.
+
+El cambio se hace una vez por emulador, pero solo se ve arrancándolo con `-writable-system`: desde Device
+Manager arranca sin él.
+
+En un **dispositivo real** no hay fichero de hosts que tocar: su DNS (el del router, por ejemplo) tiene que
+resolver `auth.mto.local` a la IP de tu máquina, y `mto.apiBaseUrl` y `mto.fieldHost` (abajo) llevan esa IP
+en vez de `10.0.2.2`.
+
+### 6. Ejecutar
+
+1. Arriba, la configuración `app` y tu emulador como dispositivo.
+2. **Run**. Compila, instala y abre la aplicación.
+3. Al entrar se abre el navegador con el login de Keycloak. Los usuarios de desarrollo son los de
+   `mto-platform`, todos con la contraseña `local`:
+
+| Usuario | Para probar |
+|---|---|
+| `produccion.encargado` | los partes de producción |
+| `produccion.responsable` | aprobar y rechazar partes |
+| `mantenimiento.tecnico` | los turnos y las tareas de mantenimiento |
+| `campo.tecnico1` | el corte en vivo |
+
+### 7. Qué probar
+
+1. **Producción**: al entrar se descargan los datos. Sin equipos de construcción ni vías en la plataforma la
+   lista sale vacía: se crean antes desde `mto-frontend` o `mto-backoffice`.
+2. **Sin cobertura**: con el modo avión del emulador, crea un parte y registra avance; al quitarlo, lo
+   pendiente sube solo y aparece en la web.
+3. **Mantenimiento**: lo mismo con un turno que tenga tareas.
+4. **Corte en vivo**: necesita además `mto-field` levantado y un supervisor que abra el corte.
+
+Si algo falla, la pestaña **Logcat** de Android Studio, filtrada por `com.alejandro.mtomobile`, enseña el error.
+
+### Configuración
 
 La configuración del entorno son propiedades de Gradle (en la línea de comandos o en `~/.gradle/gradle.properties`):
 
