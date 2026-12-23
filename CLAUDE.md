@@ -1,0 +1,233 @@
+# CLAUDE.md
+
+Guía para Claude Code al trabajar en este repositorio.
+
+## Proyecto
+
+`mto-mobile`: la aplicación **Android** del dominio `MTO` (Kotlin, Jetpack Compose) para operarios y
+encargados: los partes de producción (`mto-production`), después los turnos de mantenimiento
+(`mto-maintenance`) y el canal en vivo de `mto-field`. **Tiene que funcionar sin cobertura.** `README.md`
+dice qué fase está hecha y cómo probarla.
+
+Es un **cliente**, como `mto-frontend` y `mto-backoffice`: sin lógica de negocio. Lo que una pantalla
+necesita y la API no da bien se arregla en el servicio, no aquí. Las reglas copiadas de un servicio son
+solo para no ofrecer lo que va a fallar; manda su respuesta.
+
+⚠️ Los servicios, `mto-gateway` y `mto-platform` son **repos hermanos independientes**. El cliente OIDC
+`mto-mobile` del realm vive en `mto-platform`.
+
+Documentación y comentarios en castellano, código en inglés, commits en castellano.
+
+## Comandos
+
+```bash
+./gradlew testDebugUnitTest          # todo en JVM: ni emulador ni dispositivo
+./gradlew :core:auth:testDebugUnitTest --tests '*AuthLayerTest'
+./gradlew lintDebug
+./gradlew assembleDebug
+```
+
+El daemon de Gradle pide JDK 25 (`gradle/gradle-daemon-jvm.properties`). Maven Central limita las
+peticiones (429) en algunos entornos: `--no-parallel --max-workers=2` y reintentar.
+
+## Arquitectura
+
+Módulos Gradle; las versiones, en `gradle/libs.versions.toml` y en ningún otro sitio (también
+`compileSdk`, `minSdk` y `targetSdk`).
+
+- `:app` — la composición: `MtoApplication` (Hilt), `MainActivity` (la única), `MainViewModel` (la sesión y
+  la entrada), `navigation/MtoApp` (la raíz y las rutas tipadas), `ui/` (pantallas), `di/AppModule` (la
+  configuración del entorno, que llega por `BuildConfig`).
+- `:core:common` — `coroutines/` (los dispatchers inyectados y el ámbito de aplicación) y
+  `network/ConnectivityMonitor`.
+- `:core:designsystem` — `Brand` (el verde y JetBrains Mono, los valores de las otras dos aplicaciones) y `MtoTheme`.
+- `:core:auth` — OIDC contra Keycloak: `oidc/` (`Pkce`, `OidcClient` sobre OkHttp, `JwtClaims`), `store/`
+  (`TokenStore` cifrado con una clave del Keystore) y `SessionManager`.
+- `:core:network` — el cliente HTTP hacia `mto-gateway`: `ApiException` y `ApiProblem` (los errores
+  tipados), los tres interceptores y `NetworkModule`.
+
+- `:core:database` — Room: las fotos de lo que da `mto-production` (`Entities.kt`), sus DAO, `MtoDatabase` y
+  `LocalDataOwner` (de quién son los datos). El esquema de cada versión se versiona en `schemas/`.
+- `:feature:production` — `remote/` (Retrofit: `ProductionApi`, `ConfigurationApi` y sus DTO), `data/`
+  (`ProductionSynchronizer`, `ProductionRepository`, `ProductionSyncWorker` y su planificador), `model/` (lo
+  que pintan las pantallas) y `ui/` (la lista de partes y la ficha de uno).
+- `:core:fieldproto` — el contrato gRPC de `mto-field` generado para Android (mensajes «lite» y stubs de
+  corrutinas). Un módulo de JVM a propósito: el plugin de protobuf genera sin depender del de Android.
+  `field_service.proto` es una **copia** del de `mto-field`: un cambio allí se trae aquí. gRPC Kotlin va en la
+  1.4.x porque la 1.5 exige Java 17 y los módulos compilan para 11.
+- `:feature:field` — el corte en vivo: `data/FieldLink` (el canal), `data/FieldAndroid.kt` (el servicio en
+  primer plano, los avisos y el módulo de Hilt) y `ui/` (su pantalla). Sus tablas, en `core/database/FieldStore.kt`.
+- `:feature:inbox` — la bandeja de avisos de `mto-notification` (`Inbox.kt`: la API, la sincronización, el aviso
+  del sistema y su planificador; `InboxScreen.kt`). Su tabla, en `core/database/InboxStore.kt`.
+- `:feature:maintenance` — lo mismo para `mto-maintenance`: `remote/` (`MaintenanceApi` y sus DTO), `data/`
+  (`MaintenanceSynchronizer`, `MaintenanceOutbox`, `MaintenanceRepository`, sus dos `Worker` y su planificador),
+  `model/` y `ui/` (turnos, un turno, una tarea). No depende de producción; lo que comparten (`MtoTopBar`,
+  `MtoChoice`…, el `Decimal` y la `PageDto` de un servicio) vive en `:core:designsystem` y `:core:network`.
+
+`:app` lleva además `SessionDataCoordinator`, que ata los datos del dispositivo a la sesión. Cada fase
+añade su `:feature:<módulo>`.
+
+### Reglas que no se rompen
+
+- **Todo lo asíncrono es una corrutina.** `suspend` para una operación, `Flow` para lo que cambia. Nada de
+  callbacks sueltos ni de hilos a mano: un callback del sistema se envuelve (`callbackFlow`,
+  `suspendCancellableCoroutine`) y cancela lo suyo al cancelarse.
+- **Concurrencia estructurada.** Una pantalla lanza en `viewModelScope`; lo que tiene que sobrevivirla, en
+  el `@ApplicationScope`. Nunca `GlobalScope`. Una `CancellationException` no se traga: se relanza.
+- **Los dispatchers se inyectan** (`@Dispatcher(IO)`), no se escriben: un test pone el suyo. Una función
+  `suspend` es segura para el hilo principal: quien bloquea cambia de dispatcher dentro.
+- **Una pantalla tiene un `StateFlow` de estado**, expuesto con `stateIn(WhileSubscribed(5_000))` si se
+  combina de varias fuentes, y se colecciona con `collectAsStateWithLifecycle`. Lo que se atiende una vez
+  (abrir el navegador) va por un `Channel`. Los composables de pantalla no tienen estado propio.
+- **`runBlocking` solo existe en `BearerInterceptor`**, porque un interceptor de OkHttp es síncrono y corre
+  en un hilo de OkHttp. En ningún otro sitio.
+- **Keycloak que no contesta no es una sesión caducada.** Solo lo es `invalid_grant`. Sin cobertura la
+  persona sigue dentro (`AccessToken.Unreachable`), con lo que hay en el dispositivo.
+- **El token se renueva bajo demanda y en un solo vuelo** (`SessionManager`, un `Mutex`): cuando le quedan
+  menos de 10 s o cuando un servicio responde 401, una vez.
+- **La sesión se guarda cifrada en el dispositivo** (AES-GCM con una clave del Keystore) y no entra en
+  ninguna copia de seguridad. Se pide `offline_access`: la inactividad de la sesión SSO son 30 minutos, y
+  una noche sin cobertura dura más. Un token nunca llega a un log (`TokenSet.toString`).
+- **Los permisos son roles de cliente del access token** (`resource_access`), nunca de realm, y son lo que
+  la pantalla ofrece; manda el 403 del servicio. Supervisar pide además escribir, como en los servicios.
+- **La entrada es Authorization Code con PKCE en una Custom Tab**: la aplicación nunca ve la contraseña. Se
+  comprueban el `state` y el `nonce`.
+- **Los errores se tipan en `:core:network`**, no en las pantallas, con las mismas dos distinciones que las
+  otras aplicaciones: `Unreachable` (la petición no llegó a salir: reintentar es seguro) y `Unanswered`
+  (salió y no hubo respuesta, también el 504: el servicio pudo hacerla). Lo ambiguo cae del lado de
+  `Unanswered`. Un cuerpo HTML nunca se enseña.
+- **Cada llamada lleva un `X-Correlation-Id` nuevo**: es la referencia de un error.
+- **HTTP sin cifrar solo en depuración** (`app/src/debug/res/xml/network_security_config.xml`).
+- **Las pantallas leen de la base del dispositivo, nunca de la red.** Un repositorio expone `Flow` de Room;
+  la red solo escribe en la base (`ProductionSynchronizer`), y la pantalla se repinta sola. Con cobertura o
+  sin ella se ve lo mismo, y se dice de cuándo es.
+- **Una pasada de sincronización a la vez** (`Mutex`), lo independiente a la vez (`async`) y el detalle de
+  los partes de cuatro en cuatro (`Semaphore`). Cada cosa se guarda en su transacción, entera o nada. Sin
+  respuesta no es un error que enseñar: lo guardado sigue valiendo (`SyncOutcome.Offline`).
+- **El ámbito de lo que se trae es el del servicio** (`ProductionScope` de `mto-production`): quien figura
+  en algún equipo, lo de sus equipos; quien no figura en ninguno, lo de todos.
+- **Solo se pide el detalle de un parte que cambió**: la lista trae su `version`, y `detailVersion` dice
+  con cuál se guardó el detalle.
+- **Lo guardado son fotos, no un modelo**: los enumerados van como la cadena leída (uno nuevo en el servicio
+  no rompe nada; en pantalla es `UNKNOWN` y no abre nada), los DTO son un subconjunto con valores por
+  defecto, y lo que no se sabe nombrar se dice por su id (`#7`).
+- **Un decimal no pasa por coma flotante**: se lee del literal del JSON (`DecimalSerializer`), es
+  `BigDecimal` en memoria y texto en la base. Una cantidad es `numeric(19,6)` y un `Double` guarda 15 cifras.
+- **Los datos del dispositivo son de una persona** (`LocalDataOwner`): salir los borra, y si entra otra,
+  también. Una sesión caducada no borra nada: la persona no ha salido.
+- **Un cambio de esquema es una versión nueva de la base con su migración**, y su JSON en `schemas/`. La 1 solo
+  guardaba copias del servicio y se tira al pasar a la 2 (`fallbackToDestructiveMigrationFrom(1)`); desde la 2 hay
+  trabajo sin sincronizar, y una migración destructiva lo perdería: la 3 es una `AutoMigration` (solo añade), y
+  `DatabaseLayerTest` abre con la versión de ahora una base de la 2 con un parte local y su cola.
+- **Lo que se escribe se guarda primero en el dispositivo y después sale** (`ProductionOutbox`). Cada acción cambia
+  lo que se ve y apunta una operación en `pending_operation`, las dos cosas en una transacción de Room: la pantalla
+  responde igual con cobertura que sin ella, y nada se pierde si la aplicación se cierra.
+  - **Un parte tiene dos ids**: `id`, el del dispositivo, que no cambia nunca y es el que usan las pantallas y las
+    demás tablas, y `serverId`, el de `mto-production` (`null` mientras solo exista aquí). La lista del servicio
+    reconoce un parte por su `serverId`.
+  - **La cola sale en su orden dentro de cada parte**, una pasada a la vez (`Mutex`), y lo que no se puede repetir
+    sin duplicar (crear un parte, registrar avance) lleva su `Idempotency-Key`, que nace con la operación y es la
+    misma en cada intento. Una escritura nueva de ese tipo la lleva también, en la app y en el servicio.
+  - **Sin respuesta, la operación se queda y la pasada para** (`ApiException.Unreachable`, `Unanswered`,
+    `Unavailable`, 429). **Un no del servicio no se pierde ni se reintenta solo**: queda `REJECTED` con su código y
+    su motivo, y la persona la descarta o la reintenta. Lo demás del parte sigue; un parte con algo rechazado no se
+    envía, y uno que el servicio no dejó crear no manda nada más.
+  - **«Ya está hecho» no es un rechazo**: quitar una línea que no existe (404), o enviar un parte que ya no es un
+    borrador (409, comprobado leyéndolo), es la respuesta perdida de un intento anterior.
+  - **Una lista entera sustituye a la anterior** (quién trabajó, los vehículos: un `PUT` que se puede repetir, sin
+    clave): si hay una de la misma clase esperando, viaja solo la última (`coalesce`).
+  - **El material se apunta con el catálogo de `mto-stock` que hay en el dispositivo** (`stock_material`,
+    `stock_warehouse`, que la sincronización trae solo con `stock-read`; sin él no se ofrece). Sale del almacén al
+    enviar el parte, en el servicio. Solo se quita una línea que seguro no salió (pendiente o rechazada).
+  - **Lo que nunca salió se deshace sin viajar**: quitar una línea pendiente la saca de su operación, y las notas de
+    un parte aún sin crear nacen con él. Pero **una operación en el aire no se toca** (`inFlight`, que se fija y se
+    lee dentro de una transacción de escritura): quien la quiere cambiar apunta otra, o se le dice que espere.
+  - **Primero sube, después baja**, y la sincronización no pisa ni borra un parte con algo en la cola
+    (`replaceSummaries(keep)`). Con la cola de un parte vacía, lo pintado de memoria se sustituye por lo que guardó
+    el servicio; descartar un cambio marca el parte para volver a traerlo (`markStale`).
+  - **Tras cada cambio se pide una subida** (`PushRequester` → `ProductionPushWorker`, WorkManager con red y
+    `APPEND_OR_REPLACE`: detrás de la que esté corriendo). Los tests ponen el suyo.
+  - **Cerrar sesión con algo en la cola se pregunta antes** (borra lo del dispositivo). Una sesión caducada no borra
+    nada.
+- **Aprobar y rechazar pasan por la misma cola** y piden `production-supervise` **y** `production-write`, como en
+  el servicio. Solo se revisa un parte enviado que el servicio ya tiene y sin nada a medias en el dispositivo
+  (`reviewable`). El dispositivo lo enseña ya aprobado, o en borrador con su motivo; si la respuesta se perdió, el
+  409 del reintento es «ya está hecho» solo si el parte quedó como se pidió (aprobado; o rechazado con ese mismo
+  motivo). Descartar una revisión que el servicio no aceptó devuelve el parte a enviado y lo vuelve a traer.
+- **El avance no se calcula aquí: se pinta lo que da el servicio** (`track_progress`, el resumen de cada vía, y
+  `track_strip`, la tira de una vía, guardada como JSON con cuándo se trajo). La tira pesa: quien figura en algún
+  equipo se lleva la de sus vías al sincronizar; quien lo ve todo trae el resumen de todas y la tira de la vía que
+  abre (`refreshStrip`). Sin cobertura se ve la guardada, y la pantalla dice de cuándo es. Un estado de celda que no
+  se conoce se pinta como pendiente; una fila de la tira se dibuja en un solo `Canvas`, no una casilla por elemento.
+- **Mantenimiento tiene su propia cola** (`maintenance_operation`, `MaintenanceOutbox`), con las reglas de la de
+  producción (primero en el dispositivo, en orden, una pasada a la vez, sin respuesta se queda, un no queda a la
+  vista, primero sube y después baja, un turno con algo en la cola no se pisa) y una diferencia: **ni iniciar ni
+  completar una tarea son idempotentes en `mto-maintenance`, y no llevan clave**. Un reintento tras una respuesta
+  perdida es un 409 `TRN-001`, y se reconcilia **leyendo la tarea**: iniciada o ya completada (para un inicio),
+  completada (para completar), era la respuesta perdida; cualquier otro estado es un rechazo de verdad. Es lo que
+  hace `mto-field` con las mismas dos llamadas. Un punto del checklist viaja como merge-patch sin versión (lo
+  vacío, a `null`; el número, como literal): varias ediciones del mismo punto son una operación.
+- **Un alta de mantenimiento no se repite a ciegas.** Un defecto y una inspección no llevan clave en
+  `mto-maintenance`. La operación que salió y se quedó sin respuesta queda en duda (`inDoubt`), y antes de
+  repetirla se busca lo que el servicio ya creó: el defecto de ese activo detectado en ese instante (la hora la
+  pone el dispositivo y viaja en `detectedAt`) con esa descripción; la inspección de ese activo, ese día, ese
+  turno, ese resultado y esa descripción, que no sea ya de otro registro local. Una inspección sale en una sola
+  operación: el alta y, detrás, cada punto contestado por su **código** (los puntos son los que el servicio copia
+  de la plantilla activa; los del dispositivo, `maintenance_template_item`, son solo para contestar sin
+  cobertura); su id se apunta en la operación en cuanto se tiene, para que un reintento siga por los puntos.
+  Iniciar y cerrar un turno se reconcilian como una tarea: el 409 de un reintento, leyendo el turno.
+- **El catálogo del almacén es uno** (`stock_material`, `stock_warehouse`, `StockApi` en `:core:network`): lo
+  trae producción a quien la lee y mantenimiento a quien no. El material de una tarea viaja al completarla.
+- **El corte en vivo es un stream para toda la noche** (`FieldLink`, el `TeamChannel` de `mto-field`, directo a su
+  puerto gRPC: no va por el gateway).
+  - Lo que el dispositivo dice (un acuse, «fuera de vía») **se guarda antes de mandarse**, con su secuencia, que
+    nunca retrocede (`field_device.nextSequence`, que el `Welcome` sube si el servicio va por delante). Lo que el
+    servicio no ha confirmado se vuelve a mandar al reanudar; él descarta lo repetido.
+  - Cada orden se guarda **con la marca `lastCommandSequence` en la misma transacción**, y el `Join` de una
+    reanudación la lleva: ninguna orden se pierde ni se repite. Un `EventResult` también toma número.
+  - Un corte de red se reintenta solo, con espera creciente; un corte que aún no está abierto, también. Paran el
+    enlace que el corte se cierre (el stream acaba sin error) y un no del servicio (`TEAM_NOT_ALLOWED`,
+    `DEVICE_NOT_YOURS`, `SUPERSEDED`). `UNAUTHENTICATED` es pedir otro token y volver a entrar.
+  - El motivo de un cierre viaja en los detalles binarios del estado (`google.rpc.ErrorInfo`), que con los
+    mensajes «lite» no se desempaquetan: `FieldLink.reasonOf` lo busca por su nombre. Un motivo nuevo se añade ahí.
+  - El id del dispositivo se crea aquí y se borra con los datos de la persona: otro usuario es otro dispositivo
+    para `mto-field`, que ata cada uno a quien entró primero con él.
+  - Mientras se está en un corte vive `FieldLiveService` (primer plano, uso especial), que solo mantiene el
+    proceso; el trabajo es del enlace. Salir de la sesión sale del corte.
+  - Las tareas no pasan por aquí: se inician y se completan por la API de `mto-maintenance` (su cola de salida).
+- **Los avisos se preguntan, no se empujan** (`InboxSynchronizer`): no hay push. La bandeja se trae al entrar, al
+  abrirla y cada 15 minutos con red (el mínimo de WorkManager), y lo nuevo sin leer sale como aviso del sistema
+  **una vez** (`inbox_item.notified`, que solo sabe el dispositivo; la primera vez no suena nada de lo que ya
+  había). Leer es local al momento y se le dice al servicio después (`pendingRead`); su 404 es que ya no es de la
+  persona. Lo urgente de un corte no va por aquí: va por el canal en vivo.
+- **La firma y la versión de publicación llegan de fuera** (`mto.keystoreFile`…, `mto.versionCode`,
+  `mto.versionName`): el almacén de claves nunca va al repositorio. Una dependencia que use reflexión añade su
+  regla a `app/proguard-rules.pro`; el CI compila la variante de publicación para que R8 no se rompa en silencio.
+- **En mantenimiento solo se ofrece lo que el dispositivo sabe que cabe**: iniciar, una tarea pendiente; completar,
+  una abierta con lo que exige medida ya contestado; las dos, con su turno en curso; iniciar el turno, uno
+  planificado con su jefe y dos linemen; una inspección, en un turno en curso o cerrado y nunca correcta con un
+  punto en defecto. Lo demás (la orden en curso,
+  el corte del turno, el equipo que exige un tipo de tarea, el ámbito por EP) lo dice el servicio, y vuelve como
+  un rechazo con su código (`TRN-001`, `SHF-001`, `SCP-403`).
+- **Las reglas del servicio se copian solo para no ofrecer lo que va a rechazar** (`ProgressRules`: qué elemento
+  admite una actividad, `WorkElement.admits`; dónde se ancla la catenaria; a qué tramos aplica una actividad de
+  tendido; un parte por equipo, fecha y turno), porque sin cobertura no se le puede preguntar. Decide el servicio:
+  una regla nueva allí se copia aquí, y lo que aun así no valga vuelve rechazado con su motivo.
+- **Todo texto de pantalla es un recurso**, en `values` (inglés) y `values-es`. Un idioma nuevo va también
+  a `locales_config.xml` y a `localeFilters`.
+- **Solo licencias libres** (Apache-2.0, MIT, BSD, y OFL-1.1 para la fuente).
+
+### Tests
+
+Una clase por capa; se añaden casos, no clases: `AuthLayerTest` (PKCE, los claims, el cliente OIDC contra un
+Keycloak simulado con MockWebServer y el gestor de sesión con dobles), `NetworkLayerTest` (la cadena de
+interceptores real contra un gateway simulado), `DatabaseLayerTest` (los DAO contra SQLite de verdad, con
+Robolectric), `ProductionLayerTest` (producción de punta a punta: Retrofit contra un gateway simulado y la
+base de verdad; se comprueba lo que queda en el dispositivo y lo que se pidió; el gateway simulado se cae,
+pierde la respuesta de una escritura ya aplicada y rechaza, y así se prueba la cola de salida: una vez, en orden,
+con su clave, y lo rechazado con su motivo), `MaintenanceLayerTest` (lo mismo contra un `mto-maintenance`
+simulado, que como el de verdad no repite un inicio ni un completado), `FieldLayerTest` (el stub de verdad contra
+un `mto-field` simulado en proceso: órdenes, acuses, cortes de red, reanudación y cada cierre), `InboxLayerTest`
+(la bandeja: lo nuevo suena una vez, lo leído sin cobertura sube después) y `ViewLayerTest` (lo que
+deciden los ViewModel). Todo corre en JVM; las corrutinas, con `runTest` y su planificador. Lo que necesita un dispositivo (el Keystore, la
+Custom Tab) queda detrás de una interfaz con su doble.
