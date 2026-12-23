@@ -14,7 +14,7 @@ import kotlinx.serialization.json.Json
 import com.alejandro.mtomobile.core.database.StockDao
 import com.alejandro.mtomobile.core.database.StockMaterialEntity
 import com.alejandro.mtomobile.core.database.StockWarehouseEntity
-import com.alejandro.mtomobile.feature.production.remote.StockApi
+import com.alejandro.mtomobile.core.network.StockApi
 import com.alejandro.mtomobile.core.database.ReferenceDao
 import com.alejandro.mtomobile.core.database.ReportDao
 import com.alejandro.mtomobile.core.database.SyncStateDao

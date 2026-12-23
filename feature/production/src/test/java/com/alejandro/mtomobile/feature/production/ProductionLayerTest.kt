@@ -9,7 +9,7 @@ import com.alejandro.mtomobile.feature.production.model.PersonRole
 import com.alejandro.mtomobile.feature.production.remote.AddMaterialBody
 import com.alejandro.mtomobile.feature.production.remote.ReplacePeopleBody
 import com.alejandro.mtomobile.feature.production.remote.ReplaceVehiclesBody
-import com.alejandro.mtomobile.feature.production.remote.StockApi
+import com.alejandro.mtomobile.core.network.StockApi
 import com.alejandro.mtomobile.feature.production.ui.AddMaterialUiState
 import com.alejandro.mtomobile.feature.production.ui.AddMaterialViewModel
 import com.alejandro.mtomobile.feature.production.ui.MaterialProblem

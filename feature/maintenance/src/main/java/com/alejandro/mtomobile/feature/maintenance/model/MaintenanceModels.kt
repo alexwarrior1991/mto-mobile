@@ -29,6 +29,18 @@ enum class CheckResult { OK, DEFECT, NOT_APPLICABLE }
 
 enum class DefectSeverity { LOW, MEDIUM, HIGH, CRITICAL }
 
+/** El resultado global de una inspección. */
+enum class InspectionResult { OK, MINOR_DEFECT, MAJOR_DEFECT, UNSAFE }
+
+/** Un defecto o una inspección registrados desde este dispositivo. Sin [code], aún no ha llegado al servicio. */
+data class RecordSummary(val id: String, val inspection: Boolean, val assetLabel: String, val summary: String, val description: String?, val at: Instant, val code: String?)
+
+/** Algo que elegir: un vehículo, un material, un almacén. */
+data class MaintenanceOption(val id: String, val label: String, val unit: String? = null)
+
+/** El material gastado en una tarea, tal como se apunta al completarla. */
+data class TaskMaterial(val material: MaintenanceOption, val warehouse: MaintenanceOption, val quantity: BigDecimal)
+
 data class ShiftSummary(
     val id: String,
     val code: String,
@@ -69,7 +81,18 @@ data class ShiftDetail(
     val earthingPoints: String?,
     val observations: String?,
     val tasks: List<TaskSummary>,
-)
+    /** Sus vehículos, para decir dónde queda cada uno al cerrar. */
+    val vehicleOptions: List<MaintenanceOption> = emptyList(),
+    /** Lo del propio turno (iniciarlo, cerrarlo) que el servicio rechazó. */
+    val problems: List<TaskProblem> = emptyList(),
+    val records: List<RecordSummary> = emptyList(),
+    val openTasks: Int = 0,
+) {
+    /** El servicio no inicia un turno sin su jefe y dos linemen. */
+    val hasCrew: Boolean get() = leader != null && linemen.size >= 2
+    val canStart: Boolean get() = summary.status == ShiftStatus.PLANNED && hasCrew
+    val canClose: Boolean get() = summary.status == ShiftStatus.IN_PROGRESS
+}
 
 data class CheckItem(
     val id: String,
@@ -97,6 +120,12 @@ data class TaskDetail(
     val completedAt: Instant?,
     val items: List<CheckItem>,
     val problems: List<TaskProblem>,
+    /** Sin activo conocido no hay sobre qué registrar un defecto o una inspección. */
+    val hasAsset: Boolean = false,
+    /** Una inspección se registra en un turno trabajado: en curso o cerrado. */
+    val shiftWorked: Boolean = false,
+    /** Los puntos de la plantilla de inspección de su tipo de activo, sin contestar. */
+    val inspectionItems: List<CheckItem> = emptyList(),
 ) {
     /** Solo se inicia una pendiente, y solo con su turno en curso. */
     val canStart: Boolean get() = summary.status == TaskStatus.PENDING && shiftInProgress

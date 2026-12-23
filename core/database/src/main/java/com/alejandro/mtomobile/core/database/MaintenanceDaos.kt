@@ -98,6 +98,44 @@ abstract class MaintenanceDao {
 
     @Update abstract suspend fun updateItem(item: MaintenanceCheckItemEntity)
 
+    /** Un turno tal como lo da el servicio, sin tocar sus tareas. */
+    open suspend fun saveShift(shift: MaintenanceShiftEntity) = upsertShifts(listOf(shift))
+
+    @Query("UPDATE maintenance_shift SET status = 'IN_PROGRESS', actualStart = :at WHERE id = :id")
+    abstract suspend fun markShiftStarted(id: String, at: Long)
+
+    @Query("UPDATE maintenance_shift SET status = 'CLOSED', actualEnd = :at, observations = COALESCE(:observations, observations) WHERE id = :id")
+    abstract suspend fun markShiftClosed(id: String, at: Long, observations: String?)
+
+    @Query("SELECT * FROM maintenance_record WHERE shiftId = :shiftId ORDER BY createdAt DESC")
+    abstract fun records(shiftId: String): Flow<List<MaintenanceRecordEntity>>
+
+    @Query("SELECT serverId FROM maintenance_record WHERE serverId IS NOT NULL")
+    abstract suspend fun recordServerIds(): List<String>
+
+    @Insert abstract suspend fun insertRecord(record: MaintenanceRecordEntity)
+
+    @Query("UPDATE maintenance_record SET serverId = :serverId, serverCode = :serverCode WHERE id = :id")
+    abstract suspend fun bindRecord(id: String, serverId: String, serverCode: String?)
+
+    @Query("DELETE FROM maintenance_record WHERE id = :id")
+    abstract suspend fun deleteRecord(id: String)
+
+    @Query("SELECT * FROM maintenance_template_item WHERE assetType = :assetType ORDER BY orderIndex, code")
+    abstract fun templateItems(assetType: String): Flow<List<MaintenanceTemplateItemEntity>>
+
+    @Query("SELECT * FROM maintenance_template_item WHERE assetType = :assetType ORDER BY orderIndex, code")
+    abstract suspend fun templateItemsOnce(assetType: String): List<MaintenanceTemplateItemEntity>
+
+    @Transaction
+    open suspend fun replaceTemplateItems(items: List<MaintenanceTemplateItemEntity>) {
+        deleteTemplateItems()
+        upsertTemplateItems(items)
+    }
+
+    @Upsert protected abstract suspend fun upsertTemplateItems(rows: List<MaintenanceTemplateItemEntity>)
+    @Query("DELETE FROM maintenance_template_item") protected abstract suspend fun deleteTemplateItems()
+
     @Upsert protected abstract suspend fun upsertShifts(rows: List<MaintenanceShiftEntity>)
     @Upsert protected abstract suspend fun upsertTasks(rows: List<MaintenanceTaskEntity>)
     @Upsert protected abstract suspend fun upsertItems(rows: List<MaintenanceCheckItemEntity>)
@@ -127,7 +165,9 @@ interface MaintenanceOutboxDao {
 
     @Query("SELECT * FROM maintenance_operation WHERE taskId = :taskId ORDER BY id") fun ofTask(taskId: String): Flow<List<MaintenanceOperationEntity>>
 
+    @Query("SELECT * FROM maintenance_operation WHERE shiftId = :shiftId ORDER BY id") fun ofShift(shiftId: String): Flow<List<MaintenanceOperationEntity>>
     @Query("SELECT DISTINCT shiftId FROM maintenance_operation") suspend fun shiftsWithOperations(): List<String>
+    @Query("UPDATE maintenance_operation SET inDoubt = 1 WHERE id = :id") suspend fun markInDoubt(id: Long)
 
     @Query(
         """SELECT taskId, shiftId, SUM(CASE WHEN state = 'PENDING' THEN 1 ELSE 0 END) AS pending,

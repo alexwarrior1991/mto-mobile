@@ -34,6 +34,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -57,7 +58,11 @@ import com.alejandro.mtomobile.feature.maintenance.data.MaintenanceRuleException
 import com.alejandro.mtomobile.feature.maintenance.model.CheckItem
 import com.alejandro.mtomobile.feature.maintenance.model.CheckResult
 import com.alejandro.mtomobile.feature.maintenance.model.DefectSeverity
+import com.alejandro.mtomobile.feature.maintenance.model.InspectionResult
+import com.alejandro.mtomobile.feature.maintenance.model.MaintenanceOption
 import com.alejandro.mtomobile.feature.maintenance.model.MaintenanceSyncStatus
+import com.alejandro.mtomobile.feature.maintenance.model.RecordSummary
+import com.alejandro.mtomobile.feature.maintenance.model.TaskMaterial
 import com.alejandro.mtomobile.feature.maintenance.model.ShiftDetail
 import com.alejandro.mtomobile.feature.maintenance.model.ShiftStatus
 import com.alejandro.mtomobile.feature.maintenance.model.ShiftSummary
@@ -145,20 +150,51 @@ private fun UnsyncedLines(pending: Int, rejected: Int) {
 @Composable
 fun ShiftScreen(onBack: () -> Unit, onOpenTask: (String) -> Unit, viewModel: ShiftViewModel = hiltViewModel()) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val snackbar = remember { SnackbarHostState() }
+    val texts = ruleTexts()
+    LaunchedEffect(viewModel) { viewModel.refusals.collect { snackbar.showSnackbar(texts.getValue(it)) } }
     val title = (state as? ShiftUiState.Loaded)?.shift?.summary?.code ?: stringResource(R.string.maintenance_shifts_title)
-    Scaffold(topBar = { MtoTopBar(title, stringResource(R.string.maintenance_back), onBack) }) { padding ->
+    Scaffold(topBar = { MtoTopBar(title, stringResource(R.string.maintenance_back), onBack) }, snackbarHost = { SnackbarHost(snackbar) }) { padding ->
         Box(Modifier.fillMaxSize().padding(padding)) {
             when (val current = state) {
                 ShiftUiState.Loading -> CircularProgressIndicator(Modifier.align(Alignment.Center))
                 ShiftUiState.NotFound -> Text(stringResource(R.string.maintenance_shift_not_found), Modifier.align(Alignment.Center).padding(24.dp))
-                is ShiftUiState.Loaded -> ShiftContent(current.shift, onOpenTask)
+                is ShiftUiState.Loaded -> ShiftContent(
+                    current.shift, onOpenTask, ShiftActions(current.canWrite, viewModel::onStart, viewModel::onClose, viewModel::onDiscard, viewModel::onRetry),
+                )
             }
         }
     }
 }
 
+/** Lo que el turno deja hacer. Sin `maintenance-write`, nada de escribir se ofrece. */
+internal data class ShiftActions(
+    val canWrite: Boolean = false,
+    val onStart: () -> Unit = {},
+    val onClose: (String, Map<String, String>) -> Unit = { _, _ -> },
+    val onDiscard: (Long) -> Unit = {},
+    val onRetry: (Long) -> Unit = {},
+)
+
 @Composable
-internal fun ShiftContent(shift: ShiftDetail, onOpenTask: (String) -> Unit = {}) {
+internal fun ShiftContent(shift: ShiftDetail, onOpenTask: (String) -> Unit = {}, actions: ShiftActions = ShiftActions()) {
+    var starting by remember { mutableStateOf(false) }
+    var closing by remember { mutableStateOf(false) }
+    if (starting) {
+        AlertDialog(
+            onDismissRequest = { starting = false },
+            title = { Text(stringResource(R.string.maintenance_start_shift)) },
+            text = { Text(stringResource(R.string.maintenance_start_shift_confirm)) },
+            confirmButton = { TextButton(onClick = { starting = false; actions.onStart() }) { Text(stringResource(R.string.maintenance_start_shift)) } },
+            dismissButton = { TextButton(onClick = { starting = false }) { Text(stringResource(R.string.maintenance_cancel)) } },
+        )
+    }
+    if (closing) {
+        CloseShiftDialog(shift, onDismiss = { closing = false }) { observations, parkings ->
+            closing = false
+            actions.onClose(observations, parkings)
+        }
+    }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             Text(listOfNotNull(formatDate(shift.summary.date), possessionLabel(shift.summary.fullPossession)).joinToString(" · "), style = MaterialTheme.typography.titleMedium)
@@ -168,9 +204,18 @@ internal fun ShiftContent(shift: ShiftDetail, onOpenTask: (String) -> Unit = {})
         if (shift.plannedStart != null && shift.plannedEnd != null) {
             Text(stringResource(R.string.maintenance_window, formatInstant(shift.plannedStart), formatInstant(shift.plannedEnd)), style = MaterialTheme.typography.bodyMedium)
         }
+        shift.problems.forEach { ProblemCard(it, actions.canWrite, actions.onDiscard, actions.onRetry) }
         // Sin su turno en curso no se puede trabajar en sus tareas: se dice arriba, antes que la lista.
         if (shift.summary.status != ShiftStatus.IN_PROGRESS) {
             Notice(stringResource(R.string.maintenance_shift_not_in_progress), MaterialTheme.colorScheme.secondaryContainer)
+        }
+        if (actions.canWrite && shift.summary.status == ShiftStatus.PLANNED) {
+            // Sin dotación el servicio no lo inicia: se dice aquí en vez de dejar que falle.
+            if (!shift.hasCrew) Text(stringResource(R.string.maintenance_rule_no_crew), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+            Button(onClick = { starting = true }, enabled = shift.canStart, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.maintenance_start_shift)) }
+        }
+        if (actions.canWrite && shift.canClose) {
+            OutlinedButton(onClick = { closing = true }, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.maintenance_close_shift)) }
         }
         Info(stringResource(R.string.maintenance_tracks), shift.tracks.joinToString(", ") + kpRange(shift.startKp, shift.endKp)?.let { " · $it" }.orEmpty())
         Info(stringResource(R.string.maintenance_leader), shift.leader)
@@ -184,7 +229,56 @@ internal fun ShiftContent(shift: ShiftDetail, onOpenTask: (String) -> Unit = {})
         MtoFieldTitle(stringResource(R.string.maintenance_tasks_done, shift.summary.completed, shift.summary.tasks))
         if (shift.tasks.isEmpty()) Text(stringResource(R.string.maintenance_no_tasks), style = MaterialTheme.typography.bodyMedium)
         shift.tasks.forEach { task -> TaskRow(task) { onOpenTask(task.id) } }
+
+        if (shift.records.isNotEmpty()) {
+            MtoFieldTitle(stringResource(R.string.maintenance_records))
+            shift.records.forEach { RecordRow(it) }
+        }
     }
+}
+
+/** Un defecto o una inspección registrados desde este dispositivo: con su código cuando ya está en el servicio. */
+@Composable
+private fun RecordRow(record: RecordSummary) {
+    val what = if (record.inspection) {
+        stringResource(R.string.maintenance_record_inspection, InspectionResult.entries.firstOrNull { it.name == record.summary }?.let { inspectionResultLabel(it) } ?: record.summary)
+    } else {
+        stringResource(R.string.maintenance_record_defect, DefectSeverity.entries.firstOrNull { it.name == record.summary }?.let { severityLabel(it) } ?: record.summary)
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Text(listOfNotNull(record.code, record.assetLabel, what).joinToString(" · "), style = MaterialTheme.typography.bodyMedium)
+        record.description?.takeIf(String::isNotBlank)?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+        Text(
+            if (record.code == null) stringResource(R.string.maintenance_record_unsent, formatInstant(record.at)) else formatInstant(record.at),
+            style = MaterialTheme.typography.bodySmall, color = if (record.code == null) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+/** Cerrar el turno: lo que se anota y dónde queda cada vehículo, que es lo que lee Recursos para moverlo. */
+@Composable
+private fun CloseShiftDialog(shift: ShiftDetail, onDismiss: () -> Unit, onClose: (String, Map<String, String>) -> Unit) {
+    var observations by rememberSaveable { mutableStateOf("") }
+    val parkings = remember { mutableStateMapOf<String, String>() }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.maintenance_close_shift)) },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (shift.openTasks > 0) Text(pluralStringResource(R.plurals.maintenance_close_open_tasks, shift.openTasks, shift.openTasks), style = MaterialTheme.typography.bodyMedium)
+                OutlinedTextField(observations, { observations = it }, label = { Text(stringResource(R.string.maintenance_observations)) }, minLines = 2, modifier = Modifier.fillMaxWidth())
+                if (shift.vehicleOptions.isNotEmpty()) {
+                    MtoFieldTitle(stringResource(R.string.maintenance_parkings))
+                    Text(stringResource(R.string.maintenance_parkings_hint), style = MaterialTheme.typography.bodySmall)
+                }
+                shift.vehicleOptions.forEach { vehicle ->
+                    OutlinedTextField(parkings[vehicle.id].orEmpty(), { parkings[vehicle.id] = it }, label = { Text(vehicle.label) }, modifier = Modifier.fillMaxWidth())
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = { onClose(observations, parkings.toMap()) }) { Text(stringResource(R.string.maintenance_close_shift)) } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.maintenance_cancel)) } },
+    )
 }
 
 @Composable
@@ -218,13 +312,9 @@ private fun TaskRow(task: TaskSummary, onClick: () -> Unit) {
 fun TaskScreen(onBack: () -> Unit, viewModel: TaskViewModel = hiltViewModel()) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val snackbar = remember { SnackbarHostState() }
-    val texts = mapOf(
-        MaintenanceRuleException.Rule.SHIFT_NOT_IN_PROGRESS to stringResource(R.string.maintenance_shift_not_in_progress),
-        MaintenanceRuleException.Rule.TASK_NOT_OPEN to stringResource(R.string.maintenance_rule_task_not_open),
-        MaintenanceRuleException.Rule.TASK_NOT_PENDING to stringResource(R.string.maintenance_rule_task_not_pending),
-        MaintenanceRuleException.Rule.CHECKLIST_INCOMPLETE to stringResource(R.string.maintenance_rule_checklist_incomplete),
-        MaintenanceRuleException.Rule.SYNCING to stringResource(R.string.maintenance_rule_syncing),
-    )
+    val texts = ruleTexts()
+    val materials by viewModel.materials.collectAsStateWithLifecycle()
+    val warehouses by viewModel.warehouses.collectAsStateWithLifecycle()
     LaunchedEffect(viewModel) { viewModel.refusals.collect { snackbar.showSnackbar(texts.getValue(it)) } }
     val title = (state as? TaskUiState.Loaded)?.task?.summary?.title ?: stringResource(R.string.maintenance_task)
     Scaffold(topBar = { MtoTopBar(title, stringResource(R.string.maintenance_back), onBack) }, snackbarHost = { SnackbarHost(snackbar) }) { padding ->
@@ -234,7 +324,11 @@ fun TaskScreen(onBack: () -> Unit, viewModel: TaskViewModel = hiltViewModel()) {
                 TaskUiState.NotFound -> Text(stringResource(R.string.maintenance_task_not_found), Modifier.align(Alignment.Center).padding(24.dp))
                 is TaskUiState.Loaded -> TaskContent(
                     current.task,
-                    TaskActions(current.canWrite, viewModel::onStart, viewModel::onAnswer, viewModel::onComplete, viewModel::onDiscard, viewModel::onRetry),
+                    TaskActions(
+                        current.canWrite, viewModel::onStart, viewModel::onAnswer, viewModel::onComplete, viewModel::onDiscard, viewModel::onRetry,
+                        viewModel::onDefect, viewModel::onInspection,
+                        MaterialPicker(current.canAddMaterial, materials, warehouses, viewModel::onSearchMaterial),
+                    ),
                 )
             }
         }
@@ -246,9 +340,34 @@ internal data class TaskActions(
     val canWrite: Boolean = false,
     val onStart: () -> Unit = {},
     val onAnswer: (String, BigDecimal?, CheckResult?, String) -> Unit = { _, _, _, _ -> },
-    val onComplete: (String, String, Boolean, List<Pair<DefectSeverity, String>>) -> Unit = { _, _, _, _ -> },
+    val onComplete: (String, String, Boolean, List<Pair<DefectSeverity, String>>, List<TaskMaterial>) -> Unit = { _, _, _, _, _ -> },
     val onDiscard: (Long) -> Unit = {},
     val onRetry: (Long) -> Unit = {},
+    val onDefect: (DefectSeverity, String) -> Unit = { _, _ -> },
+    val onInspection: (InspectionForm) -> Unit = {},
+    val materials: MaterialPicker = MaterialPicker(),
+)
+
+/** El catálogo del almacén que hay en el dispositivo, para apuntar el material gastado. Sin él, no se ofrece. */
+internal data class MaterialPicker(
+    val available: Boolean = false,
+    val found: List<MaintenanceOption> = emptyList(),
+    val warehouses: List<MaintenanceOption> = emptyList(),
+    val onSearch: (String) -> Unit = {},
+)
+
+@Composable
+private fun ruleTexts() = mapOf(
+    MaintenanceRuleException.Rule.SHIFT_NOT_IN_PROGRESS to stringResource(R.string.maintenance_shift_not_in_progress),
+    MaintenanceRuleException.Rule.TASK_NOT_OPEN to stringResource(R.string.maintenance_rule_task_not_open),
+    MaintenanceRuleException.Rule.TASK_NOT_PENDING to stringResource(R.string.maintenance_rule_task_not_pending),
+    MaintenanceRuleException.Rule.CHECKLIST_INCOMPLETE to stringResource(R.string.maintenance_rule_checklist_incomplete),
+    MaintenanceRuleException.Rule.SYNCING to stringResource(R.string.maintenance_rule_syncing),
+    MaintenanceRuleException.Rule.SHIFT_NOT_PLANNED to stringResource(R.string.maintenance_rule_shift_not_planned),
+    MaintenanceRuleException.Rule.SHIFT_WITHOUT_CREW to stringResource(R.string.maintenance_rule_no_crew),
+    MaintenanceRuleException.Rule.NO_ASSET to stringResource(R.string.maintenance_rule_no_asset),
+    MaintenanceRuleException.Rule.SHIFT_NOT_WORKED to stringResource(R.string.maintenance_rule_shift_not_worked),
+    MaintenanceRuleException.Rule.INSPECTION_OK_WITH_DEFECTS to stringResource(R.string.maintenance_rule_inspection_ok_with_defects),
 )
 
 @Composable
@@ -263,10 +382,24 @@ internal fun TaskContent(task: TaskDetail, actions: TaskActions = TaskActions())
             actions.onAnswer(item.id, measure, result, notes)
         }
     }
+    var reportingDefect by remember { mutableStateOf(false) }
+    var inspecting by remember { mutableStateOf(false) }
     if (completing) {
-        CompleteDialog(task, onDismiss = { completing = false }) { notes, defectsFound, workComplete, defects ->
+        CompleteDialog(task, actions.materials, onDismiss = { completing = false }) { notes, defectsFound, workComplete, defects, materials ->
             completing = false
-            actions.onComplete(notes, defectsFound, workComplete, defects)
+            actions.onComplete(notes, defectsFound, workComplete, defects, materials)
+        }
+    }
+    if (reportingDefect) {
+        DefectDialog(onDismiss = { reportingDefect = false }) { severity, description ->
+            reportingDefect = false
+            actions.onDefect(severity, description)
+        }
+    }
+    if (inspecting) {
+        InspectionDialog(task.inspectionItems, onDismiss = { inspecting = false }) { form ->
+            inspecting = false
+            actions.onInspection(form)
         }
     }
 
@@ -281,7 +414,7 @@ internal fun TaskContent(task: TaskDetail, actions: TaskActions = TaskActions())
         if (task.summary.pending > 0) {
             Notice(pluralStringResource(R.plurals.maintenance_changes_pending, task.summary.pending, task.summary.pending), MaterialTheme.colorScheme.tertiaryContainer)
         }
-        task.problems.forEach { ProblemCard(it, actions) }
+        task.problems.forEach { ProblemCard(it, actions.canWrite, actions.onDiscard, actions.onRetry) }
         if (open && !task.shiftInProgress) Notice(stringResource(R.string.maintenance_shift_not_in_progress), MaterialTheme.colorScheme.secondaryContainer)
 
         if (task.taskTypes.isNotEmpty()) {
@@ -313,7 +446,138 @@ internal fun TaskContent(task: TaskDetail, actions: TaskActions = TaskActions())
                 Text(stringResource(R.string.maintenance_complete))
             }
         }
+        // Sobre el activo de la tarea, aunque la tarea ya esté terminada: lo que se ve fuera de completarla.
+        if (actions.canWrite && task.hasAsset) {
+            OutlinedButton(onClick = { reportingDefect = true }, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.maintenance_report_defect)) }
+            if (task.shiftWorked) {
+                OutlinedButton(onClick = { inspecting = true }, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.maintenance_report_inspection)) }
+            }
+        }
     }
+}
+
+@Composable
+private fun DefectDialog(onDismiss: () -> Unit, onSave: (DefectSeverity, String) -> Unit) {
+    var severity by rememberSaveable { mutableStateOf(DefectSeverity.MEDIUM) }
+    var description by rememberSaveable { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.maintenance_report_defect)) },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                DefectSeverity.entries.forEach { option -> MtoChoice(severityLabel(option), selected = severity == option) { severity = option } }
+                OutlinedTextField(description, { description = it }, label = { Text(stringResource(R.string.maintenance_defect_description)) }, minLines = 2, modifier = Modifier.fillMaxWidth())
+            }
+        },
+        // Sin descripción no se guarda: el servicio la exige.
+        confirmButton = { TextButton(onClick = { onSave(severity, description) }, enabled = description.isNotBlank()) { Text(stringResource(R.string.maintenance_save)) } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.maintenance_cancel)) } },
+    )
+}
+
+/** Una inspección entera: su resultado, lo que se escribe y cada punto de la plantilla de ese tipo de activo. */
+@Composable
+private fun InspectionDialog(items: List<CheckItem>, onDismiss: () -> Unit, onSave: (InspectionForm) -> Unit) {
+    var result by rememberSaveable { mutableStateOf(InspectionResult.OK) }
+    var description by rememberSaveable { mutableStateOf("") }
+    var detectedDefects by rememberSaveable { mutableStateOf("") }
+    var recommendedActions by rememberSaveable { mutableStateOf("") }
+    val measures = remember { mutableStateMapOf<String, String>() }
+    val results = remember { mutableStateMapOf<String, CheckResult>() }
+    val badMeasure = items.any { TaskViewModel.parseMeasure(measures[it.id].orEmpty()).isFailure }
+    // Una inspección correcta con un punto en defecto: el servicio no la admite, y se dice antes de guardar.
+    val okWithDefects = result == InspectionResult.OK && results.values.any { it == CheckResult.DEFECT }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.maintenance_report_inspection)) },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                InspectionResult.entries.forEach { option -> MtoChoice(inspectionResultLabel(option), selected = result == option) { result = option } }
+                OutlinedTextField(description, { description = it }, label = { Text(stringResource(R.string.maintenance_description)) }, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(detectedDefects, { detectedDefects = it }, label = { Text(stringResource(R.string.maintenance_defects_found)) }, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(recommendedActions, { recommendedActions = it }, label = { Text(stringResource(R.string.maintenance_recommended_actions)) }, modifier = Modifier.fillMaxWidth())
+                if (items.isNotEmpty()) MtoFieldTitle(stringResource(R.string.maintenance_checklist))
+                items.forEach { item ->
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(item.label + if (item.requiresMeasure) " *" else "", style = MaterialTheme.typography.bodyMedium)
+                        rangeText(item)?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedTextField(
+                                measures[item.id].orEmpty(),
+                                {
+                                    measures[item.id] = it
+                                    TaskViewModel.parseMeasure(it).getOrNull()?.let { value -> TaskViewModel.suggestedResult(item, value)?.let { suggested -> results[item.id] = suggested } }
+                                },
+                                label = { Text(listOfNotNull(stringResource(R.string.maintenance_measure), item.unit).joinToString(" · ")) },
+                                singleLine = true, modifier = Modifier.weight(1f),
+                            )
+                            // El resultado se cambia pulsando: sin contestar, correcto, defecto, no aplica.
+                            TextButton(onClick = {
+                                val next = results[item.id]?.let { CheckResult.entries.getOrNull(it.ordinal + 1) } ?: if (results[item.id] == null) CheckResult.OK else null
+                                if (next == null) results.remove(item.id) else results[item.id] = next
+                            }) { Text(results[item.id]?.let { resultLabel(it) } ?: stringResource(R.string.maintenance_unanswered_item)) }
+                        }
+                    }
+                }
+                if (badMeasure) Text(stringResource(R.string.maintenance_form_bad_measure), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                if (okWithDefects) Text(stringResource(R.string.maintenance_rule_inspection_ok_with_defects), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = {
+                    val answers = items.associate { item -> item.id to Triple(TaskViewModel.parseMeasure(measures[item.id].orEmpty()).getOrNull(), results[item.id], null as String?) }
+                    onSave(InspectionForm(result, description, detectedDefects, recommendedActions, answers))
+                },
+                enabled = !badMeasure && !okWithDefects,
+            ) { Text(stringResource(R.string.maintenance_save)) }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.maintenance_cancel)) } },
+    )
+}
+
+/** Elegir un material escribiendo, su almacén y cuánto. */
+@Composable
+private fun MaterialDialog(picker: MaterialPicker, onDismiss: () -> Unit, onAdd: (TaskMaterial) -> Unit) {
+    var text by rememberSaveable { mutableStateOf("") }
+    var material by remember { mutableStateOf<MaintenanceOption?>(null) }
+    var warehouse by remember { mutableStateOf(picker.warehouses.singleOrNull()) }
+    var quantity by rememberSaveable { mutableStateOf("") }
+    val parsed = TaskViewModel.parseQuantity(quantity)
+    LaunchedEffect(Unit) { picker.onSearch("") }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.maintenance_add_material)) },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    text, { text = it; material = null; picker.onSearch(it) }, label = { Text(stringResource(R.string.maintenance_material_search)) },
+                    singleLine = true, modifier = Modifier.fillMaxWidth(),
+                )
+                val chosen = material
+                if (chosen != null) {
+                    MtoChoice(chosen.label, selected = true) {}
+                } else {
+                    picker.found.forEach { option -> MtoChoice(option.label, selected = false) { material = option } }
+                }
+                MtoFieldTitle(stringResource(R.string.maintenance_warehouse))
+                picker.warehouses.forEach { option -> MtoChoice(option.label, selected = warehouse?.id == option.id) { warehouse = option } }
+                OutlinedTextField(
+                    quantity, { quantity = it }, label = { Text(listOfNotNull(stringResource(R.string.maintenance_quantity), material?.unit).joinToString(" · ")) },
+                    isError = quantity.isNotBlank() && parsed == null, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    singleLine = true, modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        },
+        confirmButton = {
+            val chosen = material
+            val where = warehouse
+            TextButton(onClick = { onAdd(TaskMaterial(chosen!!, where!!, parsed!!)) }, enabled = chosen != null && where != null && parsed != null) {
+                Text(stringResource(R.string.maintenance_add))
+            }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.maintenance_cancel)) } },
+    )
 }
 
 @Composable
@@ -398,7 +662,19 @@ private fun CheckItemDialog(item: CheckItem, onDismiss: () -> Unit, onSave: (Big
 
 /** Completar una tarea: lo que se anota, si el trabajo quedó terminado y los defectos encontrados, cada uno con su gravedad. */
 @Composable
-private fun CompleteDialog(task: TaskDetail, onDismiss: () -> Unit, onComplete: (String, String, Boolean, List<Pair<DefectSeverity, String>>) -> Unit) {
+private fun CompleteDialog(
+    task: TaskDetail, picker: MaterialPicker, onDismiss: () -> Unit, onComplete: (String, String, Boolean, List<Pair<DefectSeverity, String>>, List<TaskMaterial>) -> Unit,
+) {
+    val materials = remember { mutableStateListOf<TaskMaterial>() }
+    var addingMaterial by remember { mutableStateOf(false) }
+    if (addingMaterial) {
+        MaterialDialog(picker, onDismiss = { addingMaterial = false }) {
+            addingMaterial = false
+            // Un material que ya está en el mismo almacén sustituye su cantidad.
+            materials.removeAll { m -> m.material.id == it.material.id && m.warehouse.id == it.warehouse.id }
+            materials += it
+        }
+    }
     var notes by rememberSaveable { mutableStateOf(task.notes.orEmpty()) }
     var defectsFound by rememberSaveable { mutableStateOf(task.defectsFound.orEmpty()) }
     var workComplete by rememberSaveable { mutableStateOf(true) }
@@ -429,6 +705,21 @@ private fun CompleteDialog(task: TaskDetail, onDismiss: () -> Unit, onComplete: 
                 }
                 TextButton(onClick = { defects += DefectSeverity.MEDIUM to "" }) { Text(stringResource(R.string.maintenance_add_defect)) }
 
+                if (picker.available) {
+                    // El material gastado sale del almacén con la orden de la tarea.
+                    MtoFieldTitle(stringResource(R.string.maintenance_materials))
+                    materials.forEachIndexed { index, line ->
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                "${line.material.label} · ${line.quantity.toPlainString()}${line.material.unit?.let { " $it" }.orEmpty()} · ${line.warehouse.label}",
+                                style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f),
+                            )
+                            TextButton(onClick = { materials.removeAt(index) }) { Text(stringResource(R.string.maintenance_remove)) }
+                        }
+                    }
+                    TextButton(onClick = { addingMaterial = true }) { Text(stringResource(R.string.maintenance_add_material)) }
+                }
+
                 if (defects.isNotEmpty()) {
                     // Con defectos: si el trabajo se terminó quedan resueltos en el turno; si no, abiertos.
                     Row(
@@ -443,7 +734,7 @@ private fun CompleteDialog(task: TaskDetail, onDismiss: () -> Unit, onComplete: 
         },
         confirmButton = {
             // Un defecto sin descripción no viaja: el servicio la exige.
-            TextButton(onClick = { onComplete(notes, defectsFound, workComplete, defects.toList()) }, enabled = defects.none { it.second.isBlank() }) {
+            TextButton(onClick = { onComplete(notes, defectsFound, workComplete, defects.toList(), materials.toList()) }, enabled = defects.none { it.second.isBlank() }) {
                 Text(stringResource(R.string.maintenance_complete))
             }
         },
@@ -453,12 +744,16 @@ private fun CompleteDialog(task: TaskDetail, onDismiss: () -> Unit, onComplete: 
 
 /** Un cambio que el servicio rechazó: qué era, por qué, y las dos salidas. */
 @Composable
-private fun ProblemCard(problem: TaskProblem, actions: TaskActions) {
+private fun ProblemCard(problem: TaskProblem, canWrite: Boolean, onDiscard: (Long) -> Unit, onRetry: (Long) -> Unit) {
     val what = stringResource(
         when (problem.kind) {
             MaintenanceOperationKind.START_TASK -> R.string.maintenance_change_start
             MaintenanceOperationKind.COMPLETE_TASK -> R.string.maintenance_change_complete
             MaintenanceOperationKind.CHECK_ITEM -> R.string.maintenance_change_check_item
+            MaintenanceOperationKind.START_SHIFT -> R.string.maintenance_change_start_shift
+            MaintenanceOperationKind.CLOSE_SHIFT -> R.string.maintenance_change_close_shift
+            MaintenanceOperationKind.CREATE_DEFECT -> R.string.maintenance_change_defect
+            MaintenanceOperationKind.CREATE_INSPECTION -> R.string.maintenance_change_inspection
             else -> R.string.maintenance_unknown
         },
     )
@@ -466,10 +761,10 @@ private fun ProblemCard(problem: TaskProblem, actions: TaskActions) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(stringResource(R.string.maintenance_change_rejected, what), style = MaterialTheme.typography.titleSmall)
             Text(listOfNotNull(problem.message, problem.code).joinToString(" · ").ifEmpty { stringResource(R.string.maintenance_unknown) }, style = MaterialTheme.typography.bodyMedium)
-            if (actions.canWrite) {
+            if (canWrite) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    TextButton(onClick = { actions.onDiscard(problem.operationId) }) { Text(stringResource(R.string.maintenance_discard)) }
-                    TextButton(onClick = { actions.onRetry(problem.operationId) }) { Text(stringResource(R.string.maintenance_retry)) }
+                    TextButton(onClick = { onDiscard(problem.operationId) }) { Text(stringResource(R.string.maintenance_discard)) }
+                    TextButton(onClick = { onRetry(problem.operationId) }) { Text(stringResource(R.string.maintenance_retry)) }
                 }
             }
         }
@@ -530,6 +825,16 @@ private fun severityLabel(severity: DefectSeverity): String = stringResource(
         DefectSeverity.MEDIUM -> R.string.maintenance_severity_medium
         DefectSeverity.HIGH -> R.string.maintenance_severity_high
         DefectSeverity.CRITICAL -> R.string.maintenance_severity_critical
+    },
+)
+
+@Composable
+private fun inspectionResultLabel(result: InspectionResult): String = stringResource(
+    when (result) {
+        InspectionResult.OK -> R.string.maintenance_inspection_ok
+        InspectionResult.MINOR_DEFECT -> R.string.maintenance_inspection_minor
+        InspectionResult.MAJOR_DEFECT -> R.string.maintenance_inspection_major
+        InspectionResult.UNSAFE -> R.string.maintenance_inspection_unsafe
     },
 )
 

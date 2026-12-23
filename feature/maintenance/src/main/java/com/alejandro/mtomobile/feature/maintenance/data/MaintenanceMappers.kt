@@ -21,7 +21,7 @@ internal fun ShiftDto.toEntity() = MaintenanceShiftEntity(
     possessionType = possessionType, plannedStart = plannedStart.toMillis(), plannedEnd = plannedEnd.toMillis(),
     actualStart = actualStart.toMillis(), actualEnd = actualEnd.toMillis(), executionPackageId = executionPackageId, trackIds = trackIds,
     startKp = startKp, endKp = endKp, leader = teamLeader?.label(), supervisor = supervisor?.label(),
-    linemen = linemen.mapNotNull { it.label() }, vehicles = vehicles.mapNotNull { codeAndName(it.code, it.name) },
+    linemen = linemen.mapNotNull { it.label() }, vehicles = vehicles.map { codeAndName(it.code, it.name) ?: "#${it.vehicleId.orEmpty().take(8)}" }, vehicleIds = vehicles.map { it.vehicleId.orEmpty() },
     instruments = instruments.mapNotNull { codeAndName(it.code, it.name) }, earthingPoints = earthingPoints, observations = observations,
 )
 
@@ -29,7 +29,7 @@ internal fun ShiftDto.toEntity() = MaintenanceShiftEntity(
 internal fun TaskDto.toEntities(shiftId: String) = TaskWithItems(
     task = MaintenanceTaskEntity(
         id = id, shiftId = shiftId, orderId = orderId, sequence = sequence, description = description, status = status,
-        assetCode = asset?.code, assetName = asset?.name, assetType = asset?.type, trackId = asset?.trackId, startKp = asset?.startKp,
+        assetId = asset?.id, assetCode = asset?.code, assetName = asset?.name, assetType = asset?.type, trackId = asset?.trackId, startKp = asset?.startKp,
         endKp = asset?.endKp, startedAt = startedAt.toMillis(), completedAt = completedAt.toMillis(), notes = notes,
         defectsFound = defectsFound, taskTypeCodes = taskTypeCodes,
     ),

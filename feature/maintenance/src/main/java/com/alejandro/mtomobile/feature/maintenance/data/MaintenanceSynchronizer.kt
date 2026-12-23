@@ -2,6 +2,11 @@ package com.alejandro.mtomobile.feature.maintenance.data
 
 import com.alejandro.mtomobile.core.auth.SessionManager
 import com.alejandro.mtomobile.core.auth.SessionState
+import com.alejandro.mtomobile.core.database.MaintenanceTemplateItemEntity
+import com.alejandro.mtomobile.core.database.StockDao
+import com.alejandro.mtomobile.core.database.StockMaterialEntity
+import com.alejandro.mtomobile.core.database.StockWarehouseEntity
+import com.alejandro.mtomobile.core.network.StockApi
 import com.alejandro.mtomobile.core.database.LocalDataOwner
 import com.alejandro.mtomobile.core.database.MaintenanceDao
 import com.alejandro.mtomobile.core.database.MaintenanceOutboxDao
@@ -56,6 +61,8 @@ class MaintenanceSynchronizer @Inject constructor(
     private val outboxDao: MaintenanceOutboxDao,
     private val outbox: MaintenanceOutbox,
     private val syncStateDao: SyncStateDao,
+    private val stockApi: StockApi,
+    private val stockDao: StockDao,
     private val owner: LocalDataOwner,
     private val sessions: SessionManager,
     private val clock: Clock,
@@ -77,7 +84,7 @@ class MaintenanceSynchronizer @Inject constructor(
                 MaintenancePush.OFFLINE -> return@withLock MaintenanceSyncOutcome.Offline
                 MaintenancePush.DONE -> Unit
             }
-            pull(session.username)
+            pull(session.username, stock = session.has(STOCK_API, "stock-read") && !session.has(PRODUCTION_API, "production-read"))
             syncStateDao.save(SyncStateEntity(RESOURCE, lastSyncedAt = clock.millis(), lastError = null))
             MaintenanceSyncOutcome.Success
         } catch (e: CancellationException) {
@@ -91,7 +98,10 @@ class MaintenanceSynchronizer @Inject constructor(
         }
     }
 
-    private suspend fun pull(username: String) = coroutineScope {
+    private suspend fun pull(username: String, stock: Boolean) = coroutineScope {
+        // El catálogo del almacén lo trae producción a quien la lee; a quien solo es de mantenimiento, esta pasada.
+        if (stock) launch { pullStock() }
+        launch { pullTemplates() }
         launch { dao.replaceTaskTypes(api.taskTypes().map { MaintenanceTaskTypeEntity(it.code, it.description) }) }
 
         val own = teamsOf(api.teams(), username)
@@ -122,6 +132,29 @@ class MaintenanceSynchronizer @Inject constructor(
         }.awaitAll()
     }
 
+    /** Los puntos de la plantilla activa de cada tipo de activo: con ellos se contesta una inspección sin cobertura. */
+    private suspend fun pullTemplates() {
+        val items = api.inspectionTemplates().filter { it.active && it.assetType != null }.flatMap { template ->
+            template.items.filter { it.code.isNotBlank() }.distinctBy { it.code }.map {
+                MaintenanceTemplateItemEntity(template.assetType!!, it.code, it.label, it.unit, it.minValue, it.maxValue, it.requiresMeasure, it.orderIndex)
+            }
+        }.distinctBy { it.assetType to it.code }
+        dao.replaceTemplateItems(items)
+    }
+
+    /** Si mto-stock no contesta, se queda el catálogo de la vez anterior y lo demás sigue. */
+    private suspend fun pullStock() {
+        try {
+            val materials = allPages { page -> stockApi.materials(page, STOCK_PAGE_SIZE) }
+            val warehouses = allPages { page -> stockApi.warehouses(page, STOCK_PAGE_SIZE) }
+            stockDao.replace(materials.map { StockMaterialEntity(it.id, it.code, it.name, it.unitOfMeasure) }, warehouses.map { StockWarehouseEntity(it.id, it.code, it.name) })
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: ApiException) {
+        } catch (_: SerializationException) {
+        }
+    }
+
     private suspend fun <T> allPages(fetch: suspend (page: Int) -> PageDto<T>): List<T> {
         val all = mutableListOf<T>()
         var page = 0
@@ -129,7 +162,7 @@ class MaintenanceSynchronizer @Inject constructor(
             val result = fetch(page)
             all += result.content
             page++
-        } while (page < result.page.totalPages)
+        } while (page < result.page.totalPages && result.content.isNotEmpty())
         return all
     }
 
@@ -143,6 +176,9 @@ class MaintenanceSynchronizer @Inject constructor(
     companion object {
         const val RESOURCE = "maintenance"
         const val MAINTENANCE_API = "mto-maintenance-api"
+        const val STOCK_API = "mto-stock-api"
+        private const val PRODUCTION_API = "mto-production-api"
+        private const val STOCK_PAGE_SIZE = 200
         private const val PAGE_SIZE = 100
         private const val TASK_PARALLELISM = 4
         private const val CANCELLED = "CANCELLED"

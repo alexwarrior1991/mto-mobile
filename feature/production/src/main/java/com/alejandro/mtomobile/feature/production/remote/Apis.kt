@@ -114,16 +114,3 @@ interface ConfigurationApi {
     @POST("api/configuration/execution-packages/filter")
     suspend fun executionPackages(@Query("page") page: Int, @Query("size") size: Int, @Body filter: JsonObject = JsonObject(emptyMap())): PageDto<NamedDto>
 }
-
-/**
- * Los catálogos de mto-stock, para apuntar material (`stock-read`). Su lista no tiene orden por defecto:
- * viaja siempre, con el id para desempatar, o una fila podría salir en dos páginas o en ninguna.
- */
-interface StockApi {
-
-    @GET("api/stock/materials?active=true&sort=code,asc&sort=id,asc")
-    suspend fun materials(@Query("page") page: Int, @Query("size") size: Int): PageDto<StockMaterialDto>
-
-    @GET("api/stock/warehouses?active=true&sort=code,asc&sort=id,asc")
-    suspend fun warehouses(@Query("page") page: Int, @Query("size") size: Int): PageDto<StockWarehouseDto>
-}

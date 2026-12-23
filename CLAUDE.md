@@ -159,8 +159,21 @@ añade su `:feature:<módulo>`.
   completada (para completar), era la respuesta perdida; cualquier otro estado es un rechazo de verdad. Es lo que
   hace `mto-field` con las mismas dos llamadas. Un punto del checklist viaja como merge-patch sin versión (lo
   vacío, a `null`; el número, como literal): varias ediciones del mismo punto son una operación.
+- **Un alta de mantenimiento no se repite a ciegas.** Un defecto y una inspección no llevan clave en
+  `mto-maintenance`. La operación que salió y se quedó sin respuesta queda en duda (`inDoubt`), y antes de
+  repetirla se busca lo que el servicio ya creó: el defecto de ese activo detectado en ese instante (la hora la
+  pone el dispositivo y viaja en `detectedAt`) con esa descripción; la inspección de ese activo, ese día, ese
+  turno, ese resultado y esa descripción, que no sea ya de otro registro local. Una inspección sale en una sola
+  operación: el alta y, detrás, cada punto contestado por su **código** (los puntos son los que el servicio copia
+  de la plantilla activa; los del dispositivo, `maintenance_template_item`, son solo para contestar sin
+  cobertura); su id se apunta en la operación en cuanto se tiene, para que un reintento siga por los puntos.
+  Iniciar y cerrar un turno se reconcilian como una tarea: el 409 de un reintento, leyendo el turno.
+- **El catálogo del almacén es uno** (`stock_material`, `stock_warehouse`, `StockApi` en `:core:network`): lo
+  trae producción a quien la lee y mantenimiento a quien no. El material de una tarea viaja al completarla.
 - **En mantenimiento solo se ofrece lo que el dispositivo sabe que cabe**: iniciar, una tarea pendiente; completar,
-  una abierta con lo que exige medida ya contestado; las dos, con su turno en curso. Lo demás (la orden en curso,
+  una abierta con lo que exige medida ya contestado; las dos, con su turno en curso; iniciar el turno, uno
+  planificado con su jefe y dos linemen; una inspección, en un turno en curso o cerrado y nunca correcta con un
+  punto en defecto. Lo demás (la orden en curso,
   el corte del turno, el equipo que exige un tipo de tarea, el ámbito por EP) lo dice el servicio, y vuelve como
   un rechazo con su código (`TRN-001`, `SHF-001`, `SCP-403`).
 - **Las reglas del servicio se copian solo para no ofrecer lo que va a rechazar** (`ProgressRules`: qué elemento

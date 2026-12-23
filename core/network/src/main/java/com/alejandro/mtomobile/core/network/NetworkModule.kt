@@ -57,6 +57,10 @@ object NetworkModule {
     /** Retrofit sobre el cliente de la API: cada llamada es una función `suspend`. */
     @Provides
     @Singleton
+    fun stockApi(retrofit: Retrofit): StockApi = retrofit.create(StockApi::class.java)
+
+    @Provides
+    @Singleton
     fun retrofit(config: ApiConfig, @ApiHttpClient client: OkHttpClient, json: Json): Retrofit = Retrofit.Builder()
         .baseUrl(config.baseUrl.trimEnd('/') + "/")
         .client(client)

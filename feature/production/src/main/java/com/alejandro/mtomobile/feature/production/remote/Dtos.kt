@@ -208,14 +208,6 @@ data class ReplaceVehiclesBody(val vehicleIds: List<String>)
 @Serializable
 data class AddMaterialBody(val materialId: String, val warehouseId: String, val quantity: Decimal, val notes: String? = null)
 
-/* El catálogo de mto-stock: solo lo que hace falta para elegir. */
-
-@Serializable
-data class StockMaterialDto(val id: String, val code: String = "", val name: String = "", val unitOfMeasure: String? = null)
-
-@Serializable
-data class StockWarehouseDto(val id: String, val code: String = "", val name: String = "")
-
 @Serializable
 data class RejectBody(val reason: String)
 

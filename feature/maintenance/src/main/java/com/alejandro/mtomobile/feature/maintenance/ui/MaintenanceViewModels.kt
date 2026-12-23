@@ -15,7 +15,13 @@ import com.alejandro.mtomobile.feature.maintenance.model.ShiftSummary
 import com.alejandro.mtomobile.feature.maintenance.model.TaskDetail
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.channels.Channel
+import com.alejandro.mtomobile.feature.maintenance.model.InspectionResult
+import com.alejandro.mtomobile.feature.maintenance.model.MaintenanceOption
+import com.alejandro.mtomobile.feature.maintenance.model.TaskMaterial
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
@@ -53,24 +59,55 @@ class ShiftsViewModel @Inject constructor(private val repository: MaintenanceRep
 sealed interface ShiftUiState {
     data object Loading : ShiftUiState
     data object NotFound : ShiftUiState
-    data class Loaded(val shift: ShiftDetail) : ShiftUiState
+    data class Loaded(val shift: ShiftDetail, val canWrite: Boolean = false) : ShiftUiState
 }
 
 @HiltViewModel
-class ShiftViewModel @Inject constructor(repository: MaintenanceRepository, savedStateHandle: SavedStateHandle) : ViewModel() {
+class ShiftViewModel @Inject constructor(private val repository: MaintenanceRepository, savedStateHandle: SavedStateHandle) : ViewModel() {
 
     private val shiftId: String = checkNotNull(savedStateHandle["shiftId"])
 
-    val uiState: StateFlow<ShiftUiState> = repository.shift(shiftId)
-        .map { if (it == null) ShiftUiState.NotFound else ShiftUiState.Loaded(it) }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), ShiftUiState.Loading)
+    val uiState: StateFlow<ShiftUiState> = combine(repository.shift(shiftId), repository.canWrite) { shift, canWrite ->
+        if (shift == null) ShiftUiState.NotFound else ShiftUiState.Loaded(shift, canWrite)
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), ShiftUiState.Loading)
+
+    private val _refusals = Channel<MaintenanceRuleException.Rule>(Channel.BUFFERED)
+    val refusals: Flow<MaintenanceRuleException.Rule> = _refusals.receiveAsFlow()
+
+    fun onStart() = write { repository.startShift(shiftId) }
+
+    /** [parkings]: dónde queda cada vehículo, por su id; lo que se deja en blanco no viaja. */
+    fun onClose(observations: String, parkings: Map<String, String>) = write { repository.closeShift(shiftId, observations, parkings) }
+
+    fun onDiscard(operationId: Long) = write { repository.discard(operationId) }
+
+    fun onRetry(operationId: Long) = write { repository.retry(operationId) }
+
+    private fun write(block: suspend () -> Unit) {
+        viewModelScope.launch {
+            try {
+                block()
+            } catch (e: MaintenanceRuleException) {
+                _refusals.send(e.rule)
+            }
+        }
+    }
 }
 
 sealed interface TaskUiState {
     data object Loading : TaskUiState
     data object NotFound : TaskUiState
-    data class Loaded(val task: TaskDetail, val canWrite: Boolean) : TaskUiState
+    data class Loaded(val task: TaskDetail, val canWrite: Boolean, val canAddMaterial: Boolean = false) : TaskUiState
 }
+
+/** Una inspección tal como sale de su formulario: su resultado, lo escrito y lo contestado de cada punto, por su código. */
+data class InspectionForm(
+    val result: InspectionResult,
+    val description: String,
+    val detectedDefects: String,
+    val recommendedActions: String,
+    val answers: Map<String, Triple<BigDecimal?, CheckResult?, String?>>,
+)
 
 /** Lo que el formulario de un punto del checklist dice antes de guardar. */
 enum class CheckItemProblem { BAD_MEASURE, NO_RESULT }
@@ -80,9 +117,22 @@ class TaskViewModel @Inject constructor(private val repository: MaintenanceRepos
 
     private val taskId: String = checkNotNull(savedStateHandle["taskId"])
 
-    val uiState: StateFlow<TaskUiState> = combine(repository.task(taskId), repository.canWrite) { task, canWrite ->
-        if (task == null) TaskUiState.NotFound else TaskUiState.Loaded(task, canWrite)
+    val uiState: StateFlow<TaskUiState> = combine(repository.task(taskId), repository.canWrite, repository.canAddMaterial) { task, canWrite, material ->
+        if (task == null) TaskUiState.NotFound else TaskUiState.Loaded(task, canWrite, canWrite && material)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), TaskUiState.Loading)
+
+    /** El material se elige escribiendo: lo que se busca y lo que el catálogo del dispositivo encuentra. */
+    private val materialQuery = MutableStateFlow("")
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val materials: StateFlow<List<MaintenanceOption>> = materialQuery.flatMapLatest { repository.materialOptions(it) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val warehouses: StateFlow<List<MaintenanceOption>> = repository.warehouseOptions.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    fun onSearchMaterial(text: String) {
+        materialQuery.value = text
+    }
 
     /** Lo que el dispositivo no deja hacer, dicho una vez. */
     private val _refusals = Channel<MaintenanceRuleException.Rule>(Channel.BUFFERED)
@@ -92,8 +142,13 @@ class TaskViewModel @Inject constructor(private val repository: MaintenanceRepos
 
     fun onAnswer(itemId: String, measuredValue: BigDecimal?, result: CheckResult?, notes: String) = write { repository.answerCheckItem(taskId, itemId, measuredValue, result, notes) }
 
-    fun onComplete(notes: String, defectsFound: String, workComplete: Boolean, defects: List<Pair<DefectSeverity, String>>) =
-        write { repository.completeTask(taskId, notes, defectsFound, workComplete, defects.filter { it.second.isNotBlank() }) }
+    fun onComplete(notes: String, defectsFound: String, workComplete: Boolean, defects: List<Pair<DefectSeverity, String>>, materials: List<TaskMaterial>) =
+        write { repository.completeTask(taskId, notes, defectsFound, workComplete, defects.filter { it.second.isNotBlank() }, materials) }
+
+    fun onDefect(severity: DefectSeverity, description: String) = write { repository.createDefect(taskId, severity, description) }
+
+    fun onInspection(form: InspectionForm) =
+        write { repository.createInspection(taskId, form.result, form.description, form.detectedDefects, form.recommendedActions, form.answers) }
 
     fun onDiscard(operationId: Long) = write { repository.discard(operationId) }
 
@@ -110,6 +165,14 @@ class TaskViewModel @Inject constructor(private val repository: MaintenanceRepos
     }
 
     companion object {
+        /** Una cantidad de material: mayor que cero, 13 enteros y 6 decimales, como la columna del servicio. */
+        fun parseQuantity(text: String): BigDecimal? {
+            val clean = text.trim().replace(',', '.')
+            val value = clean.takeIf { it.matches(Regex("\\d+\\.?\\d*|\\.\\d+")) }?.toBigDecimalOrNull() ?: return null
+            val plain = value.stripTrailingZeros()
+            return value.takeIf { it.signum() > 0 && maxOf(plain.scale(), 0) <= 6 && plain.precision() - plain.scale() <= 13 }
+        }
+
         /** Una medida de checklist: con signo, 9 enteros y 3 decimales, como en las aplicaciones web. Vacía es sin medida. */
         fun parseMeasure(text: String): Result<BigDecimal?> {
             val clean = text.trim().replace(',', '.')

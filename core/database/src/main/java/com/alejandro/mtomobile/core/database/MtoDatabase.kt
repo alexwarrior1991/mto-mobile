@@ -29,10 +29,13 @@ import javax.inject.Singleton
         TrackProgressEntity::class, TrackStripEntity::class,
         MaintenanceShiftEntity::class, MaintenanceTaskEntity::class, MaintenanceCheckItemEntity::class,
         MaintenanceTaskTypeEntity::class, MaintenanceOperationEntity::class,
+        MaintenanceRecordEntity::class,
+        MaintenanceTemplateItemEntity::class,
     ],
-    version = 5,
+    version = 6,
     // De la 2 a la 3 solo se añade (dos tablas y una columna): Room la escribe a partir de los dos esquemas.
-    autoMigrations = [AutoMigration(from = 2, to = 3), AutoMigration(from = 3, to = 4), AutoMigration(from = 4, to = 5)],
+    autoMigrations = [AutoMigration(from = 2, to = 3), AutoMigration(from = 3, to = 4), AutoMigration(from = 4, to = 5),
+        AutoMigration(from = 5, to = 6)],
     exportSchema = true,
 )
 @TypeConverters(Converters::class)

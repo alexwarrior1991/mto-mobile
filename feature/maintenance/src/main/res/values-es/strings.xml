@@ -94,4 +94,41 @@
         <item quantity="many">Faltan %1$d puntos del checklist por contestar</item>
         <item quantity="other">Faltan %1$d puntos del checklist por contestar</item>
     </plurals>
+    <string name="maintenance_start_shift">Iniciar el turno</string>
+    <string name="maintenance_start_shift_confirm">El turno empieza ahora, con la hora de este dispositivo.</string>
+    <string name="maintenance_close_shift">Cerrar el turno</string>
+    <string name="maintenance_parkings">Dónde queda cada vehículo</string>
+    <string name="maintenance_parkings_hint">Opcional. Un vehículo solo de vía necesita una vía o un sitio: se dice desde la aplicación web.</string>
+    <string name="maintenance_records">Registrado desde este dispositivo</string>
+    <string name="maintenance_record_defect">Defecto (%1$s)</string>
+    <string name="maintenance_record_inspection">Inspección (%1$s)</string>
+    <string name="maintenance_record_unsent">Sin enviar · %1$s</string>
+    <string name="maintenance_report_defect">Registrar un defecto</string>
+    <string name="maintenance_report_inspection">Registrar una inspección</string>
+    <string name="maintenance_description">Descripción</string>
+    <string name="maintenance_recommended_actions">Acciones recomendadas</string>
+    <string name="maintenance_inspection_ok">Correcta</string>
+    <string name="maintenance_inspection_minor">Defecto leve</string>
+    <string name="maintenance_inspection_major">Defecto grave</string>
+    <string name="maintenance_inspection_unsafe">Insegura</string>
+    <string name="maintenance_materials">Material gastado</string>
+    <string name="maintenance_add_material">Añadir material</string>
+    <string name="maintenance_material_search">Buscar material</string>
+    <string name="maintenance_warehouse">Almacén</string>
+    <string name="maintenance_quantity">Cantidad</string>
+    <string name="maintenance_add">Añadir</string>
+    <string name="maintenance_rule_shift_not_planned">Este turno ya no está planificado.</string>
+    <string name="maintenance_rule_no_crew">El turno necesita su jefe y de 2 a 6 linemen para iniciarse.</string>
+    <string name="maintenance_rule_no_asset">No se conoce el activo de esta tarea.</string>
+    <string name="maintenance_rule_shift_not_worked">Una inspección se registra en un turno en curso o cerrado.</string>
+    <string name="maintenance_rule_inspection_ok_with_defects">Una inspección correcta no puede tener puntos en defecto.</string>
+    <string name="maintenance_change_start_shift">iniciar el turno</string>
+    <string name="maintenance_change_close_shift">cerrar el turno</string>
+    <string name="maintenance_change_defect">registrar un defecto</string>
+    <string name="maintenance_change_inspection">registrar una inspección</string>
+    <plurals name="maintenance_close_open_tasks">
+        <item quantity="one">%1$d tarea abierta vuelve a su orden.</item>
+        <item quantity="many">%1$d tareas abiertas vuelven a su orden.</item>
+        <item quantity="other">%1$d tareas abiertas vuelven a su orden.</item>
+    </plurals>
 </resources>

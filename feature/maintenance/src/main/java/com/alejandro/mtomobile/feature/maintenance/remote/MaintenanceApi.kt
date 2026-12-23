@@ -127,7 +127,64 @@ data class CompleteTaskBody(
     val defectsFound: String? = null,
     val workComplete: Boolean? = null,
     val inlineDefects: List<InlineDefectBody>? = null,
+    val materials: List<TaskMaterialBody>? = null,
 )
+
+/** El material gastado en una tarea: sale del almacén con la orden. */
+@Serializable
+data class TaskMaterialBody(val materialId: String, val warehouseId: String, val quantity: Decimal, val unit: String? = null)
+
+@Serializable
+data class StartShiftBody(val actualStart: String)
+
+/** Dónde queda un vehículo al cerrar el turno, dicho con palabras. */
+@Serializable
+data class ParkingBody(val vehicleId: String, val description: String)
+
+@Serializable
+data class CloseShiftBody(val actualEnd: String, val observations: String? = null, val parkings: List<ParkingBody>? = null)
+
+/** Un defecto visto sobre un activo. `detectedAt` es la hora del dispositivo: con ella se reconoce si el servicio ya lo creó. */
+@Serializable
+data class DefectBody(val assetId: String, val severity: String, val description: String, val detectedAt: String)
+
+@Serializable
+data class DefectDto(val id: String, val code: String? = null, val description: String? = null, val detectedAt: String? = null)
+
+@Serializable
+data class InspectionBody(
+    val assetId: String,
+    val inspectionDate: String,
+    val result: String,
+    val description: String? = null,
+    val detectedDefects: String? = null,
+    val recommendedActions: String? = null,
+    val shiftId: String? = null,
+)
+
+@Serializable
+data class InspectionDto(
+    val id: String,
+    val code: String? = null,
+    val result: String? = null,
+    val description: String? = null,
+    val shiftId: String? = null,
+    val items: List<CheckItemDto> = emptyList(),
+)
+
+@Serializable
+data class TemplateItemDto(
+    val code: String = "",
+    val label: String = "",
+    val unit: String? = null,
+    val minValue: Decimal? = null,
+    val maxValue: Decimal? = null,
+    val requiresMeasure: Boolean = false,
+    val orderIndex: Int = 0,
+)
+
+@Serializable
+data class TemplateDto(val assetType: String? = null, val active: Boolean = false, val items: List<TemplateItemDto> = emptyList())
 
 interface MaintenanceApi {
 
@@ -163,4 +220,33 @@ interface MaintenanceApi {
     /** `application/merge-patch+json`: el cuerpo lo arma quien llama, porque un `null` aquí vacía la medida. */
     @PATCH("api/maintenance/orders/{orderId}/tasks/{taskId}/check-items/{itemId}")
     suspend fun patchCheckItem(@Path("orderId") orderId: String, @Path("taskId") taskId: String, @Path("itemId") itemId: String, @Body body: RequestBody): TaskDto
+
+    @GET("api/maintenance/shifts/{id}")
+    suspend fun shift(@Path("id") shiftId: String): ShiftDto
+
+    /** Tampoco iniciar ni cerrar un turno son idempotentes: el 409 de un reintento se reconcilia leyendo el turno. */
+    @POST("api/maintenance/shifts/{id}/start")
+    suspend fun startShift(@Path("id") shiftId: String, @Body body: StartShiftBody): ShiftDto
+
+    @POST("api/maintenance/shifts/{id}/close")
+    suspend fun closeShift(@Path("id") shiftId: String, @Body body: CloseShiftBody): ShiftDto
+
+    @GET("api/maintenance/inspection-templates")
+    suspend fun inspectionTemplates(): List<TemplateDto>
+
+    /** Un alta no lleva clave: la que se quedó sin respuesta se busca antes de repetirla. */
+    @POST("api/maintenance/defects")
+    suspend fun createDefect(@Body body: DefectBody): DefectDto
+
+    @GET("api/maintenance/defects?sort=detectedAt,desc&sort=id,asc&size=50")
+    suspend fun defects(@Query("assetId") assetId: String, @Query("detectedFrom") from: String, @Query("detectedTo") to: String): PageDto<DefectDto>
+
+    @POST("api/maintenance/inspections")
+    suspend fun createInspection(@Body body: InspectionBody): InspectionDto
+
+    @GET("api/maintenance/inspections?sort=inspectionDate,desc&sort=id,asc&size=50")
+    suspend fun inspections(@Query("assetId") assetId: String, @Query("inspectionFrom") from: String, @Query("inspectionTo") to: String): PageDto<InspectionDto>
+
+    @PATCH("api/maintenance/inspections/{id}/items/{itemId}")
+    suspend fun patchInspectionItem(@Path("id") inspectionId: String, @Path("itemId") itemId: String, @Body body: RequestBody): InspectionDto
 }

@@ -1,5 +1,18 @@
 package com.alejandro.mtomobile.feature.maintenance.data
 
+import com.alejandro.mtomobile.core.database.MaintenanceOperationEntity
+import com.alejandro.mtomobile.core.database.MaintenanceRecordEntity
+import com.alejandro.mtomobile.core.database.MaintenanceShiftEntity
+import com.alejandro.mtomobile.core.database.StockDao
+import com.alejandro.mtomobile.feature.maintenance.model.InspectionResult
+import com.alejandro.mtomobile.feature.maintenance.model.MaintenanceOption
+import com.alejandro.mtomobile.feature.maintenance.model.RecordSummary
+import com.alejandro.mtomobile.feature.maintenance.model.TaskMaterial
+import com.alejandro.mtomobile.feature.maintenance.remote.TaskMaterialBody
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
 import com.alejandro.mtomobile.core.auth.SessionManager
 import com.alejandro.mtomobile.core.auth.SessionState
 import com.alejandro.mtomobile.core.common.coroutines.ApplicationScope
@@ -43,6 +56,7 @@ class MaintenanceRepository @Inject constructor(
     private val dao: MaintenanceDao,
     private val outboxDao: MaintenanceOutboxDao,
     private val referenceDao: ReferenceDao,
+    private val stockDao: StockDao,
     private val syncStateDao: SyncStateDao,
     private val synchronizer: MaintenanceSynchronizer,
     private val outbox: MaintenanceOutbox,
@@ -68,10 +82,22 @@ class MaintenanceRepository @Inject constructor(
         }
     }
 
+    /** Con catálogo del almacén en el dispositivo (`stock-read`) se puede apuntar el material gastado. */
+    val canAddMaterial: Flow<Boolean> = stockDao.materialCount().map { it > 0 }
+
+    /** Los materiales cuyo código o nombre contiene el texto: pocos, se elige escribiendo. */
+    fun materialOptions(text: String): Flow<List<MaintenanceOption>> = stockDao.materials(text.trim(), MATERIAL_LIMIT).map { rows ->
+        rows.map { MaintenanceOption(it.id, "${it.code} · ${it.name}", it.unitOfMeasure) }
+    }
+
+    val warehouseOptions: Flow<List<MaintenanceOption>> = stockDao.warehouses().map { rows -> rows.map { MaintenanceOption(it.id, "${it.code} · ${it.name}") } }
+
     fun shift(id: String): Flow<ShiftDetail?> = combine(
-        combine(shifts, dao.shift(id)) { all, stored -> all.firstOrNull { it.id == id } to stored },
+        combine(shifts, dao.shift(id), outboxDao.ofShift(id), dao.records(id)) { all, stored, operations, records ->
+            ShiftParts(all.firstOrNull { it.id == id }, stored, operations, records)
+        },
         dao.tasksOf(id), outboxDao.countsByTask(), referenceDao.tracks(),
-    ) { (summary, stored), tasks, counts, tracks ->
+    ) { (summary, stored, operations, records), tasks, counts, tracks ->
         if (summary == null || stored == null) return@combine null
         val names = tracks.associate { it.id to it.name }
         val byTask = counts.associateBy { it.taskId }
@@ -82,20 +108,30 @@ class MaintenanceRepository @Inject constructor(
             supervisor = stored.supervisor, linemen = stored.linemen, vehicles = stored.vehicles, instruments = stored.instruments,
             earthingPoints = stored.earthingPoints, observations = stored.observations,
             tasks = tasks.filter { it.task.status != "CANCELLED" }.map { it.toSummary(names, byTask[it.task.id]?.pending ?: 0, byTask[it.task.id]?.rejected ?: 0) },
+            vehicleOptions = stored.vehicleIds.zip(stored.vehicles).filter { it.first.isNotEmpty() }.map { (vehicleId, label) -> MaintenanceOption(vehicleId, label) },
+            problems = operations.filter { it.taskId.isEmpty() && it.state == PendingOperationEntity.STATE_REJECTED }.map { TaskProblem(it.id, it.kind, it.errorCode, it.errorMessage) },
+            records = records.map {
+                RecordSummary(it.id, it.kind == MaintenanceRecordKind.INSPECTION, it.assetLabel, it.summary, it.description, Instant.ofEpochMilli(it.createdAt), it.serverCode)
+            },
+            openTasks = tasks.count { it.task.status == MaintenanceOutbox.PENDING || it.task.status == MaintenanceOutbox.IN_PROGRESS },
         )
     }
 
+    @OptIn(ExperimentalCoroutinesApi::class)
     fun task(id: String): Flow<TaskDetail?> = combine(
         dao.task(id), outboxDao.ofTask(id), referenceDao.tracks(), dao.taskTypes(),
-    ) { stored, operations, tracks, types ->
+        // La plantilla de inspección de su tipo de activo.
+        dao.task(id).map { it?.task?.assetType }.distinctUntilChanged().flatMapLatest { type -> if (type == null) flowOf(emptyList()) else dao.templateItems(type) },
+    ) { stored, operations, tracks, types, template ->
         stored ?: return@combine null
+        val shiftStatus = dao.shiftOnce(stored.task.shiftId)?.status
         val names = tracks.associate { it.id to it.name }
         val descriptions = types.associate { it.code to it.description }
         TaskDetail(
             summary = stored.toSummary(
                 names, operations.count { it.state == PendingOperationEntity.STATE_PENDING }, operations.count { it.state == PendingOperationEntity.STATE_REJECTED },
             ),
-            shiftInProgress = dao.shiftOnce(stored.task.shiftId)?.status == MaintenanceOutbox.IN_PROGRESS,
+            shiftInProgress = shiftStatus == MaintenanceOutbox.IN_PROGRESS,
             taskTypes = stored.task.taskTypeCodes.map { code -> descriptions[code]?.takeIf(String::isNotBlank)?.let { "$code · $it" } ?: code },
             notes = stored.task.notes, defectsFound = stored.task.defectsFound,
             startedAt = stored.task.startedAt?.let(Instant::ofEpochMilli), completedAt = stored.task.completedAt?.let(Instant::ofEpochMilli),
@@ -106,6 +142,10 @@ class MaintenanceRepository @Inject constructor(
                 )
             },
             problems = operations.filter { it.state == PendingOperationEntity.STATE_REJECTED }.map { TaskProblem(it.id, it.kind, it.errorCode, it.errorMessage) },
+            hasAsset = stored.task.assetId != null,
+            shiftWorked = shiftStatus == MaintenanceOutbox.IN_PROGRESS || shiftStatus == MaintenanceOutbox.CLOSED,
+            // El código del punto hace de id: es por lo que se contesta una inspección.
+            inspectionItems = template.map { CheckItem(it.code, it.label.ifEmpty { it.code }, it.unit, it.minValue, it.maxValue, it.requiresMeasure, null, null, null, false) },
         )
     }
 
@@ -123,14 +163,41 @@ class MaintenanceRepository @Inject constructor(
     suspend fun answerCheckItem(taskId: String, itemId: String, measuredValue: BigDecimal?, result: CheckResult?, notes: String?) =
         outbox.answerCheckItem(taskId, itemId, CheckItemAnswer(measuredValue, result?.name, notes?.trim()?.takeIf(String::isNotEmpty))).also { pushRequester.requestPush() }
 
-    suspend fun completeTask(taskId: String, notes: String?, defectsFound: String?, workComplete: Boolean, defects: List<Pair<DefectSeverity, String>>) =
+    suspend fun completeTask(
+        taskId: String, notes: String?, defectsFound: String?, workComplete: Boolean, defects: List<Pair<DefectSeverity, String>>, materials: List<TaskMaterial> = emptyList(),
+    ) = outbox.completeTask(
+        taskId, notes, defectsFound, workComplete,
         // Un defecto sin descripción no viaja: el servicio la exige.
-        outbox.completeTask(taskId, notes, defectsFound, workComplete, defects.filter { it.second.isNotBlank() }.map { InlineDefectBody(it.first.name, it.second.trim()) }).also { pushRequester.requestPush() }
+        defects.filter { it.second.isNotBlank() }.map { InlineDefectBody(it.first.name, it.second.trim()) },
+        materials.map { TaskMaterialBody(it.material.id, it.warehouse.id, it.quantity, it.material.unit) },
+    ).also { pushRequester.requestPush() }
+
+    suspend fun startShift(shiftId: String) = outbox.startShift(shiftId).also { pushRequester.requestPush() }
+
+    suspend fun closeShift(shiftId: String, observations: String?, parkings: Map<String, String>) = outbox.closeShift(shiftId, observations, parkings).also { pushRequester.requestPush() }
+
+    suspend fun createDefect(taskId: String, severity: DefectSeverity, description: String) = outbox.createDefect(taskId, severity.name, description).also { pushRequester.requestPush() }
+
+    /** [answers], por el código de cada punto: su medida, su resultado y sus notas. Lo que no se contestó no viaja. */
+    suspend fun createInspection(
+        taskId: String, result: InspectionResult, description: String?, detectedDefects: String?, recommendedActions: String?,
+        answers: Map<String, Triple<BigDecimal?, CheckResult?, String?>>,
+    ) = outbox.createInspection(
+        taskId, result.name, description, detectedDefects, recommendedActions,
+        answers.filterValues { it.first != null || it.second != null || !it.third.isNullOrBlank() }
+            .mapValues { (_, a) -> CheckItemAnswer(a.first, a.second?.name, a.third?.trim()?.takeIf(String::isNotEmpty)) },
+    ).also { pushRequester.requestPush() }
 
     /** Descartar deja lo local distinto de lo del servicio: se vuelve a traer. */
     suspend fun discard(operationId: Long) = outbox.discard(operationId).also { refresh() }
 
     suspend fun retry(operationId: Long) = outbox.retry(operationId).also { pushRequester.requestPush() }
+
+    private data class ShiftParts(val summary: ShiftSummary?, val stored: MaintenanceShiftEntity?, val operations: List<MaintenanceOperationEntity>, val records: List<MaintenanceRecordEntity>)
+
+    private companion object {
+        const val MATERIAL_LIMIT = 20
+    }
 }
 
 private fun TaskWithItems.toSummary(trackNames: Map<Long, String>, pending: Int, rejected: Int) = TaskSummary(

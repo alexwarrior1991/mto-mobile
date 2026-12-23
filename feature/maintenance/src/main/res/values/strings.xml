@@ -91,4 +91,40 @@
         <item quantity="one">%1$d checklist item left to answer</item>
         <item quantity="other">%1$d checklist items left to answer</item>
     </plurals>
+    <string name="maintenance_start_shift">Start the shift</string>
+    <string name="maintenance_start_shift_confirm">The shift starts now, with the time of this device.</string>
+    <string name="maintenance_close_shift">Close the shift</string>
+    <string name="maintenance_parkings">Where each vehicle is left</string>
+    <string name="maintenance_parkings_hint">Optional. A rail-only vehicle needs a track or a site: say it from the web application.</string>
+    <string name="maintenance_records">Recorded from this device</string>
+    <string name="maintenance_record_defect">Defect (%1$s)</string>
+    <string name="maintenance_record_inspection">Inspection (%1$s)</string>
+    <string name="maintenance_record_unsent">Not sent · %1$s</string>
+    <string name="maintenance_report_defect">Report a defect</string>
+    <string name="maintenance_report_inspection">Record an inspection</string>
+    <string name="maintenance_description">Description</string>
+    <string name="maintenance_recommended_actions">Recommended actions</string>
+    <string name="maintenance_inspection_ok">OK</string>
+    <string name="maintenance_inspection_minor">Minor defect</string>
+    <string name="maintenance_inspection_major">Major defect</string>
+    <string name="maintenance_inspection_unsafe">Unsafe</string>
+    <string name="maintenance_materials">Material used</string>
+    <string name="maintenance_add_material">Add material</string>
+    <string name="maintenance_material_search">Search material</string>
+    <string name="maintenance_warehouse">Warehouse</string>
+    <string name="maintenance_quantity">Quantity</string>
+    <string name="maintenance_add">Add</string>
+    <string name="maintenance_rule_shift_not_planned">This shift is no longer planned.</string>
+    <string name="maintenance_rule_no_crew">The shift needs its leader and 2 to 6 linemen to start.</string>
+    <string name="maintenance_rule_no_asset">The asset of this task is not known.</string>
+    <string name="maintenance_rule_shift_not_worked">An inspection is recorded in a shift in progress or closed.</string>
+    <string name="maintenance_rule_inspection_ok_with_defects">An OK inspection cannot have defective items.</string>
+    <string name="maintenance_change_start_shift">starting the shift</string>
+    <string name="maintenance_change_close_shift">closing the shift</string>
+    <string name="maintenance_change_defect">reporting a defect</string>
+    <string name="maintenance_change_inspection">recording an inspection</string>
+    <plurals name="maintenance_close_open_tasks">
+        <item quantity="one">%1$d open task goes back to its order.</item>
+        <item quantity="other">%1$d open tasks go back to their order.</item>
+    </plurals>
 </resources>

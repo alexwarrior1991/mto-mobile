@@ -15,6 +15,13 @@ import com.alejandro.mtomobile.core.network.ApiErrorInterceptor
 import com.alejandro.mtomobile.core.network.BearerInterceptor
 import com.alejandro.mtomobile.core.network.CorrelationIdInterceptor
 import com.alejandro.mtomobile.core.network.NetworkModule
+import com.alejandro.mtomobile.core.network.StockApi
+import com.alejandro.mtomobile.feature.maintenance.model.InspectionResult
+import com.alejandro.mtomobile.feature.maintenance.model.MaintenanceOption
+import com.alejandro.mtomobile.feature.maintenance.model.TaskMaterial
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import com.alejandro.mtomobile.feature.maintenance.data.MaintenanceOperationKind
 import com.alejandro.mtomobile.feature.maintenance.data.MaintenanceOutbox
 import com.alejandro.mtomobile.feature.maintenance.data.MaintenancePush
@@ -255,6 +262,137 @@ class MaintenanceLayerTest {
     }
 
     @Test
+    fun aShiftIsStartedAndClosedWithoutCoverageAndTheServiceDoesItOnce() = runBlocking {
+        service.shiftStatus = "PLANNED"
+        synchronizer("luis.gil").sync()
+
+        // Sin su jefe y dos linemen el servicio no lo inicia; y solo se cierra uno en curso.
+        assertFalse(repository.shift("s-2").first()!!.canStart)
+        assertEquals(MaintenanceRuleException.Rule.SHIFT_WITHOUT_CREW, rule { repository.startShift("s-2") })
+        assertEquals(MaintenanceRuleException.Rule.SHIFT_NOT_IN_PROGRESS, rule { repository.closeShift("s-1", null, emptyMap()) })
+        val planned = repository.shift("s-1").first()!!
+        assertTrue(planned.canStart && !planned.canClose)
+        assertEquals(listOf(MaintenanceOption("v-1", "V-01 · Dresina")), planned.vehicleOptions)
+
+        service.down = true
+        repository.startShift("s-1")
+        repository.startTask("tk-2")
+        repository.closeShift("s-1", " Sin novedad ", mapOf("v-1" to " En la base ", "v-x" to "  "))
+        val local = repository.shift("s-1").first()!!
+        assertEquals(ShiftStatus.CLOSED, local.summary.status)
+        assertEquals(3, local.summary.pending)
+        assertEquals("Sin novedad", local.observations)
+
+        // La respuesta de iniciar se pierde: el reintento es un 409, y como el turno está en curso, era ella.
+        service.down = false
+        service.loseAnswerOf = "/s-1/start"
+        assertEquals(MaintenancePush.OFFLINE, outbox.push())
+        assertEquals(MaintenancePush.DONE, outbox.push())
+
+        assertEquals(2, service.written("POST", "/s-1/start").size)
+        assertEquals("""{"actualStart":"2026-12-22T20:00:00Z"}""", service.written("POST", "/s-1/start").first().body)
+        // Dónde queda cada vehículo, solo lo que se dijo.
+        assertEquals(
+            """{"actualEnd":"2026-12-22T20:00:00Z","observations":"Sin novedad","parkings":[{"vehicleId":"v-1","description":"En la base"}]}""",
+            service.written("POST", "/s-1/close").single().body,
+        )
+        assertEquals(1, service.shiftStarts)
+        assertEquals("CLOSED", service.shiftStatus)
+        assertEquals(0, database.maintenanceOutboxDao().count().first())
+        assertEquals(MaintenanceRuleException.Rule.SHIFT_NOT_PLANNED, rule { repository.startShift("s-1") })
+    }
+
+    @Test
+    fun aDefectAndAnInspectionAreRecordedWithoutCoverageAndNeverTwice() = runBlocking {
+        synchronizer("luis.gil").sync()
+        val task = repository.task("tk-1").first()!!
+        assertTrue(task.hasAsset && task.shiftWorked)
+        // Los puntos de la plantilla activa de su tipo de activo, en su orden; la versión de antes no cuenta.
+        assertEquals(listOf("ALT" to "Altura del hilo", "MEN" to "Estado de la mensula"), task.inspectionItems.map { it.id to it.label })
+        assertTrue(task.inspectionItems.first().requiresMeasure)
+        // Una inspección correcta con un punto en defecto: el servicio no la admite.
+        assertEquals(
+            MaintenanceRuleException.Rule.INSPECTION_OK_WITH_DEFECTS,
+            rule { repository.createInspection("tk-1", InspectionResult.OK, null, null, null, mapOf("ALT" to Triple(null, CheckResult.DEFECT, null))) },
+        )
+        // Un turno que aún no se ha trabajado no registra inspecciones; un defecto sí se registra.
+        assertEquals(MaintenanceRuleException.Rule.SHIFT_NOT_WORKED, rule { repository.createInspection("tk-9", InspectionResult.OK, null, null, null, emptyMap()) })
+        assertEquals(MaintenanceRuleException.Rule.NO_ASSET, rule { repository.createDefect("tk-3", DefectSeverity.LOW, "x") })
+
+        service.down = true
+        repository.createDefect("tk-1", DefectSeverity.HIGH, " Aislador roto ")
+        repository.createInspection(
+            "tk-1", InspectionResult.MINOR_DEFECT, " Revision ", "", null,
+            mapOf("ALT" to Triple(BigDecimal("5.4"), CheckResult.DEFECT, null), "MEN" to Triple(null, null, " "), "XXX" to Triple(null, CheckResult.OK, null)),
+        )
+        val unsent = repository.shift("s-1").first()!!.records
+        assertEquals(listOf(true to "MINOR_DEFECT", false to "HIGH"), unsent.map { it.inspection to it.summary }.sortedBy { !it.first })
+        assertTrue(unsent.all { it.code == null && it.assetLabel == "12-2.27" })
+
+        // El servicio crea el defecto y su respuesta se pierde: antes de repetirlo se busca, y está.
+        service.down = false
+        service.loseAnswerOf = "/defects"
+        assertEquals(MaintenancePush.OFFLINE, outbox.push())
+        // Lo mismo la inspección.
+        service.loseAnswerOf = "/inspections"
+        assertEquals(MaintenancePush.OFFLINE, outbox.push())
+        assertEquals(MaintenancePush.DONE, outbox.push())
+
+        assertEquals(1, service.written("POST", "/defects").size)
+        assertEquals("""{"assetId":"a-1","severity":"HIGH","description":"Aislador roto","detectedAt":"2026-12-22T20:00:00Z"}""", service.written("POST", "/defects").single().body)
+        assertEquals(1, service.written("POST", "/inspections").size)
+        assertEquals(
+            """{"assetId":"a-1","inspectionDate":"2026-12-22","result":"MINOR_DEFECT","description":"Revision","shiftId":"s-1"}""",
+            service.written("POST", "/inspections").single().body,
+        )
+        assertEquals(1 to 1, service.defects.size to service.inspections.size)
+        // Sus puntos, por su código: el contestado viaja, el vacío y el que ya no está en la plantilla no.
+        assertEquals("""{"measuredValue":5.4,"itemResult":"DEFECT","notes":null}""", service.written("PATCH", "/inspections/in-1/items/ii-1").single().body)
+        assertEquals(1, service.writes.count { it.method == "PATCH" })
+        // Ya con el código que les dio el servicio.
+        assertEquals(setOf("DEF-000001", "INS-000001"), repository.shift("s-1").first()!!.records.map { it.code }.toSet())
+        assertEquals(0, database.maintenanceOutboxDao().count().first())
+
+        // Un alta que el servicio rechaza queda a la vista en su tarea; descartada, se lleva su registro.
+        service.refuseDefect = true
+        repository.createDefect("tk-1", DefectSeverity.LOW, "Otro")
+        assertEquals(MaintenancePush.DONE, outbox.push())
+        val problem = repository.task("tk-1").first()!!.problems.single()
+        assertEquals(MaintenanceOperationKind.CREATE_DEFECT to "SCP-403", problem.kind to problem.code)
+        assertEquals(3, repository.shift("s-1").first()!!.records.size)
+        outbox.discard(problem.operationId)
+        assertEquals(2, repository.shift("s-1").first()!!.records.size)
+    }
+
+    @Test
+    fun theMaterialUsedTravelsWithTheCompletionAndItsCatalogueIsOnTheDevice() = runBlocking {
+        // Sin `stock-read` no hay catálogo, y no se ofrece apuntar material.
+        synchronizer("luis.gil").sync()
+        assertFalse(repository.canAddMaterial.first())
+        assertEquals(0, service.requested("/api/stock/materials") { it }.size)
+
+        synchronizer("luis.gil", stock = true).sync()
+        assertTrue(repository.canAddMaterial.first())
+        val cable = repository.materialOptions(" cable ").first().single()
+        assertEquals(MaintenanceOption("m-1", "M-001 · Cable de cobre", "m"), cable)
+        val warehouse = repository.warehouseOptions.first().single()
+
+        repository.answerCheckItem("tk-1", "ci-1", BigDecimal("5.1"), CheckResult.OK, null)
+        repository.completeTask("tk-1", null, null, true, emptyList(), listOf(TaskMaterial(cable, warehouse, BigDecimal("2.50"))))
+        assertEquals(MaintenancePush.DONE, outbox.push())
+        assertEquals(
+            """{"shiftId":"s-1","materials":[{"materialId":"m-1","warehouseId":"w-1","quantity":2.50,"unit":"m"}]}""",
+            service.written("POST", "/tk-1/complete").single().body,
+        )
+
+        assertEquals(BigDecimal("2.5"), TaskViewModel.parseQuantity(" 2,5 "))
+        assertNull(TaskViewModel.parseQuantity("0"))
+        assertNull(TaskViewModel.parseQuantity("-1"))
+        assertNull(TaskViewModel.parseQuantity("1.1234567"))
+        assertNull(TaskViewModel.parseQuantity("dos"))
+    }
+
+    @Test
     fun aChecklistItemSaysWhatIsWrongAndProposesItsResult() {
         val item = com.alejandro.mtomobile.feature.maintenance.model.CheckItem(
             "ci-1", "Altura del hilo", "m", BigDecimal("5.000"), BigDecimal("5.300"), requiresMeasure = true, measuredValue = null, result = null, notes = null, outOfRange = false,
@@ -289,23 +427,24 @@ class MaintenanceLayerTest {
 
     private fun rule(block: suspend () -> Unit) = (runCatching { runBlocking { block() } }.exceptionOrNull() as MaintenanceRuleException).rule
 
-    private fun synchronizer(username: String, read: Boolean = true, write: Boolean = true): MaintenanceSynchronizer {
+    private fun synchronizer(username: String, read: Boolean = true, write: Boolean = true, stock: Boolean = false): MaintenanceSynchronizer {
         val roles = listOfNotNull("maintenance-read".takeIf { read }, "maintenance-write".takeIf { write }).joinToString(",") { "\"$it\"" }
-        val payload = """{"sub":"u-1","preferred_username":"$username","exp":${now.epochSecond + 3600},"resource_access":{"mto-maintenance-api":{"roles":[$roles]}}}"""
+        val payload = """{"sub":"u-1","preferred_username":"$username","exp":${now.epochSecond + 3600},"resource_access":{"mto-maintenance-api":{"roles":[$roles]}${if (stock) ""","mto-stock-api":{"roles":["stock-read"]}""" else ""}}}"""
         val encoder = Base64.getUrlEncoder().withoutPadding()
         val token = TokenSet("${encoder.encodeToString("{}".toByteArray())}.${encoder.encodeToString(payload.toByteArray())}.f", "r", null, now.epochSecond + 3600)
         val sessions = SessionManager(NoOidc, FixedStore(token), clock, scope)
         runBlocking { sessions.accessToken() }
 
         val client = NetworkModule.apiHttpClient(ApiErrorInterceptor(), CorrelationIdInterceptor(), BearerInterceptor(sessions))
-        val api = NetworkModule.retrofit(ApiConfig(server.url("/").toString()), client, NetworkModule.json()).create(MaintenanceApi::class.java)
+        val retrofit = NetworkModule.retrofit(ApiConfig(server.url("/").toString()), client, NetworkModule.json())
+        val api = retrofit.create(MaintenanceApi::class.java)
         outbox = MaintenanceOutbox(database, api, clock)
         val synchronizer = MaintenanceSynchronizer(
-            api, database.maintenanceDao(), database.maintenanceOutboxDao(), outbox, database.syncStateDao(),
+            api, database.maintenanceDao(), database.maintenanceOutboxDao(), outbox, database.syncStateDao(), retrofit.create(StockApi::class.java), database.stockDao(),
             LocalDataOwner(database, Dispatchers.Unconfined), sessions, clock,
         )
         repository = MaintenanceRepository(
-            database.maintenanceDao(), database.maintenanceOutboxDao(), database.referenceDao(), database.syncStateDao(), synchronizer, outbox,
+            database.maintenanceDao(), database.maintenanceOutboxDao(), database.referenceDao(), database.stockDao(), database.syncStateDao(), synchronizer, outbox,
             sessions, MaintenancePushRequester { pushRequests++ }, scope,
         )
         return synchronizer
@@ -324,6 +463,11 @@ class MaintenanceLayerTest {
         @Volatile var completions = 0
         private val status = ConcurrentHashMap(mapOf("tk-1" to "PENDING", "tk-2" to "PENDING"))
         private val answers = ConcurrentHashMap<String, String>()
+        @Volatile var shiftStarts = 0
+        @Volatile var refuseDefect = false
+        val defects = CopyOnWriteArrayList<String>()
+        val inspections = CopyOnWriteArrayList<String>()
+        private val reader = Json { ignoreUnknownKeys = true }
 
         fun <T> requested(path: String, read: (okhttp3.HttpUrl) -> T): List<T> = requests.filter { it.encodedPath == path }.map(read)
 
@@ -340,6 +484,14 @@ class MaintenanceLayerTest {
                 "asset":{"id":"a-2","code":"DSC-0009","name":"HSA-NS5","type":"DISCONNECTOR","trackId":7,"startKp":17400.5},"taskTypeCodes":[],"checkItems":[]}"""
         }
 
+        private fun shift() = """{"id":"s-1","code":"SH-000001","shiftDate":"2026-12-22","team":{"id":"t-a","code":"A","name":"Equipo A"},"possessionType":"FULL",
+                            "plannedStart":"2026-12-22T22:00:00Z","plannedEnd":"2026-12-23T03:30:00Z","executionPackageId":4,"trackIds":[7],"startKp":17000,"endKp":17400.5,
+                            "teamLeader":{"id":"p-1","fullName":"Ana Ruiz","username":"ana.ruiz"},"supervisor":null,
+                            "linemen":[{"id":"p-2","fullName":"Luis Gil"},{"id":"p-3","code":"E-003"}],
+                            "vehicles":[{"vehicleId":"v-1","code":"V-01","name":"Dresina","parking":null}],
+                            "instruments":[{"id":"i-1","code":"TEL-01","name":"Telurometro","calibrationExpiresOn":"2027-01-01"}],
+                            "status":"$shiftStatus","version":2,"audit":{}}"""
+
         private fun problem(code: Int, errorCode: String, message: String) =
             MockResponse.Builder().code(code).addHeader("Content-Type", "application/json").body("""{"status":$code,"errorCode":"$errorCode","message":"$message"}""").build()
 
@@ -353,8 +505,39 @@ class MaintenanceLayerTest {
             if (down) return problem(503, "GW-503", "Servicio no disponible")
             if (request.method != "GET") {
                 writes += Write(request.method, path, request.body?.utf8().orEmpty(), request.headers["Content-Type"]?.substringBefore(';'))
-                val id = Regex("/tasks/([^/]+)").find(path)!!.groupValues[1]
                 val lost = loseAnswerOf?.takeIf { path.endsWith(it) }?.also { loseAnswerOf = null } != null
+                val body = request.body?.utf8().orEmpty()
+                val answer: String? = when {
+                    path == "/api/maintenance/shifts/s-1/start" -> {
+                        if (shiftStatus != "PLANNED") return problem(409, "TRN-001", "Shift is $shiftStatus and cannot be started")
+                        shiftStatus = "IN_PROGRESS"
+                        shiftStarts++
+                        shift()
+                    }
+                    path == "/api/maintenance/shifts/s-1/close" -> {
+                        if (shiftStatus != "IN_PROGRESS") return problem(409, "TRN-001", "Shift is $shiftStatus and cannot be closed")
+                        shiftStatus = "CLOSED"
+                        shift()
+                    }
+                    path == "/api/maintenance/defects" -> {
+                        if (refuseDefect) return problem(403, "SCP-403", "Queda fuera de tu ambito")
+                        val sent = reader.parseToJsonElement(body).jsonObject
+                        val n = defects.size + 1
+                        """{"id":"d-$n","code":"DEF-00000$n","asset":{"id":${sent["assetId"]}},"severity":${sent["severity"]},"description":${sent["description"]},"detectedAt":${sent["detectedAt"]}}"""
+                            .also { defects += it }
+                    }
+                    path == "/api/maintenance/inspections" -> {
+                        val sent = reader.parseToJsonElement(body).jsonObject
+                        val n = inspections.size + 1
+                        """{"id":"in-$n","code":"INS-00000$n","result":${sent["result"]},"description":${sent["description"] ?: "null"},"shiftId":${sent["shiftId"]},
+                            "items":[{"id":"ii-1","code":"ALT","label":"Altura del hilo","orderIndex":1},{"id":"ii-2","code":"MEN","label":"Estado de la mensula","orderIndex":2}]}"""
+                            .also { inspections += it }
+                    }
+                    path.startsWith("/api/maintenance/inspections/") -> inspections.first()
+                    else -> null
+                }
+                if (answer != null) return if (lost) problem(504, "GW-504", "Sin respuesta") else json(answer)
+                val id = Regex("/tasks/([^/]+)").find(path)!!.groupValues[1]
                 when {
                     path.endsWith("/start") -> {
                         if (refuseStart) return problem(409, "TRN-001", "La orden no esta en curso")
@@ -368,7 +551,6 @@ class MaintenanceLayerTest {
                         completions++
                     }
                     path.contains("/check-items/") -> {
-                        val body = request.body?.utf8().orEmpty()
                         answers[path.substringAfterLast('/')] = "," + body.removePrefix("{").removeSuffix("}")
                     }
                 }
@@ -385,13 +567,7 @@ class MaintenanceLayerTest {
                 "/api/maintenance/task-types" -> json("""[{"id":"x","code":"RG-01","description":"Revision general del perfil","functionalGroup":"G1","active":true}]""")
                 "/api/maintenance/shifts" -> page(
                     listOfNotNull(
-                        """{"id":"s-1","code":"SH-000001","shiftDate":"2026-12-22","team":{"id":"t-a","code":"A","name":"Equipo A"},"possessionType":"FULL",
-                            "plannedStart":"2026-12-22T22:00:00Z","plannedEnd":"2026-12-23T03:30:00Z","executionPackageId":4,"trackIds":[7],"startKp":17000,"endKp":17400.5,
-                            "teamLeader":{"id":"p-1","fullName":"Ana Ruiz","username":"ana.ruiz"},"supervisor":null,
-                            "linemen":[{"id":"p-2","fullName":"Luis Gil"},{"id":"p-3","code":"E-003"}],
-                            "vehicles":[{"vehicleId":"v-1","code":"V-01","name":"Dresina","parking":null}],
-                            "instruments":[{"id":"i-1","code":"TEL-01","name":"Telurometro","calibrationExpiresOn":"2027-01-01"}],
-                            "status":"$shiftStatus","version":2,"audit":{}}""",
+                        shift(),
                         """{"id":"s-2","code":"SH-000002","shiftDate":"2026-12-23","team":{"id":"t-a","code":"A","name":"Equipo A"},"possessionType":"PARTIAL","trackIds":[7],"status":"PLANNED"}""",
                         """{"id":"s-3","code":"SH-000003","shiftDate":"2026-12-24","team":{"id":"t-a","code":"A"},"trackIds":[],"status":"CANCELLED"}""",
                         """{"id":"s-4","code":"SH-000004","shiftDate":"2026-12-22","team":{"id":"t-b","code":"B"},"trackIds":[],"status":"PLANNED"}""".takeIf { url.queryParameter("teamId") == null },
@@ -400,8 +576,18 @@ class MaintenanceLayerTest {
                 "/api/maintenance/shifts/s-1/tasks" -> json(
                     """[${task("tk-2")},${task("tk-1")},{"id":"tk-3","orderId":"o-1","status":"CANCELLED","asset":{"name":"cancelada"},"checkItems":[]}]""",
                 )
-                "/api/maintenance/shifts/s-2/tasks" -> json("""[{"id":"tk-9","orderId":"o-2","status":"PENDING","asset":{"code":"PRF-0002","trackId":7,"startKp":18000},"checkItems":[]}]""")
+                "/api/maintenance/shifts/s-2/tasks" -> json("""[{"id":"tk-9","orderId":"o-2","status":"PENDING","asset":{"id":"a-9","code":"PRF-0002","trackId":7,"startKp":18000},"checkItems":[]}]""")
                 "/api/maintenance/shifts/s-4/tasks" -> json("[]")
+                "/api/maintenance/shifts/s-1" -> json(shift())
+                "/api/maintenance/inspection-templates" -> json(
+                    """[{"id":"x","assetType":"PROFILE","version":2,"active":true,"items":[{"code":"MEN","label":"Estado de la mensula","orderIndex":2},
+                          {"code":"ALT","label":"Altura del hilo","unit":"m","minValue":5.000,"maxValue":5.300,"requiresMeasure":true,"orderIndex":1}]},
+                        {"id":"y","assetType":"PROFILE","version":1,"active":false,"items":[{"code":"OLD","label":"De antes","orderIndex":1}]}]""",
+                )
+                "/api/maintenance/defects" -> page(defects.joinToString(","))
+                "/api/maintenance/inspections" -> page(inspections.joinToString(","))
+                "/api/stock/materials" -> page("""{"id":"m-1","code":"M-001","name":"Cable de cobre","unitOfMeasure":"m","active":true},{"id":"m-2","code":"M-002","name":"Grifa"}""")
+                "/api/stock/warehouses" -> page("""{"id":"w-1","code":"ALM","name":"Almacen central"}""")
                 "/api/maintenance/orders/o-1/tasks/tk-1" -> json(task("tk-1"))
                 "/api/maintenance/orders/o-1/tasks/tk-2" -> json(task("tk-2"))
                 else -> MockResponse.Builder().code(404).build()
