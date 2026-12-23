@@ -64,6 +64,7 @@ dependencies {
     implementation(project(":core:network"))
     implementation(project(":core:database"))
     implementation(project(":feature:production"))
+    implementation(project(":feature:maintenance"))
 
     implementation(libs.androidx.activity.compose)
     implementation(libs.androidx.browser)

@@ -4,6 +4,7 @@ import com.alejandro.mtomobile.core.auth.SessionManager
 import com.alejandro.mtomobile.core.auth.SessionState
 import com.alejandro.mtomobile.core.common.coroutines.ApplicationScope
 import com.alejandro.mtomobile.core.database.LocalDataOwner
+import com.alejandro.mtomobile.feature.maintenance.data.MaintenanceSyncScheduler
 import com.alejandro.mtomobile.feature.production.data.ProductionSyncScheduler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.distinctUntilChangedBy
@@ -24,6 +25,7 @@ class SessionDataCoordinator @Inject constructor(
     private val sessions: SessionManager,
     private val owner: LocalDataOwner,
     private val scheduler: ProductionSyncScheduler,
+    private val maintenanceScheduler: MaintenanceSyncScheduler,
     @param:ApplicationScope private val scope: CoroutineScope,
 ) {
     fun start() {
@@ -43,11 +45,13 @@ class SessionDataCoordinator @Inject constructor(
                         null, EXPIRED -> Unit
                         SIGNED_OUT -> {
                             scheduler.cancel()
+                            maintenanceScheduler.cancel()
                             owner.clear()
                         }
                         else -> {
                             owner.claim(who)
                             scheduler.schedule()
+                            maintenanceScheduler.schedule()
                         }
                     }
                 }

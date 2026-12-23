@@ -34,14 +34,14 @@ import com.alejandro.mtomobile.R
 import com.alejandro.mtomobile.core.designsystem.MtoTheme
 
 @Composable
-fun HomeScreen(onSignOut: () -> Unit, onOpenProduction: () -> Unit, viewModel: HomeViewModel = hiltViewModel()) {
+fun HomeScreen(onSignOut: () -> Unit, onOpenProduction: () -> Unit, onOpenMaintenance: () -> Unit = {}, viewModel: HomeViewModel = hiltViewModel()) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
-    HomeContent(state, onSignOut, onOpenProduction)
+    HomeContent(state, onSignOut, onOpenProduction, onOpenMaintenance)
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun HomeContent(state: HomeUiState, onSignOut: () -> Unit, onOpenProduction: () -> Unit) {
+private fun HomeContent(state: HomeUiState, onSignOut: () -> Unit, onOpenProduction: () -> Unit, onOpenMaintenance: () -> Unit = {}) {
     // Cerrar sesión borra lo guardado en el dispositivo: con cambios sin sincronizar se pregunta antes.
     var confirmSignOut by remember { mutableStateOf(false) }
     if (confirmSignOut) {
@@ -87,7 +87,7 @@ private fun HomeContent(state: HomeUiState, onSignOut: () -> Unit, onOpenProduct
 
             Text(stringResource(R.string.home_modules), style = MaterialTheme.typography.titleSmall)
             if (state.production.any) ModuleCard(stringResource(R.string.home_module_production), state.production, onClick = onOpenProduction.takeIf { state.production.read })
-            if (state.maintenance.any) ModuleCard(stringResource(R.string.home_module_maintenance), state.maintenance)
+            if (state.maintenance.any) ModuleCard(stringResource(R.string.home_module_maintenance), state.maintenance, onClick = onOpenMaintenance.takeIf { state.maintenance.read })
             if (!state.production.any && !state.maintenance.any) {
                 Text(stringResource(R.string.home_module_none), style = MaterialTheme.typography.bodyMedium)
             }

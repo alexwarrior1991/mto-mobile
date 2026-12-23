@@ -16,7 +16,7 @@ servicios; aquí solo se evita ofrecer lo que va a fallar.
 | 1 | Producción en lectura: datos de referencia y mis partes, en el dispositivo (Room), con su sincronización | hecha |
 | 2 | Producción en escritura sin cobertura: crear un parte, quién trabajó, vehículos, avance (elementos y metros de un cantón), material, notas y enviar, con su cola de salida | hecha |
 | 3 | Encargado: aprobar y rechazar partes (también sin cobertura), y el avance por vía con su tira | hecha |
-| 4 | Mantenimiento: turno, tareas, checklist, defectos, material, inspecciones | pendiente |
+| 4 | Mantenimiento: mis turnos con sus tareas sin cobertura; iniciar y completar una tarea, con su checklist y sus defectos | hecha (faltan inspecciones, defectos sueltos, material y cerrar el turno) |
 | 5 | `mto-field`: canal gRPC, desalojo con acuse, posición por kp | pendiente |
 | 6 | Distribución y avisos push | pendiente |
 

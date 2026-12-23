@@ -1,5 +1,6 @@
 package com.alejandro.mtomobile.feature.production.remote
 
+import com.alejandro.mtomobile.core.network.PageDto
 import kotlinx.serialization.json.JsonObject
 import okhttp3.RequestBody
 import retrofit2.http.Body

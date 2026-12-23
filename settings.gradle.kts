@@ -30,4 +30,5 @@ include(":core:auth")
 include(":core:network")
 include(":core:database")
 include(":feature:production")
+include(":feature:maintenance")
  

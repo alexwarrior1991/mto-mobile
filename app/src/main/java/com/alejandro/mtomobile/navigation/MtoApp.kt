@@ -14,6 +14,12 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import com.alejandro.mtomobile.MainViewModel
 import com.alejandro.mtomobile.core.auth.SessionState
+import com.alejandro.mtomobile.feature.maintenance.ui.ShiftRoute
+import com.alejandro.mtomobile.feature.maintenance.ui.ShiftScreen
+import com.alejandro.mtomobile.feature.maintenance.ui.ShiftsRoute
+import com.alejandro.mtomobile.feature.maintenance.ui.ShiftsScreen
+import com.alejandro.mtomobile.feature.maintenance.ui.TaskRoute
+import com.alejandro.mtomobile.feature.maintenance.ui.TaskScreen
 import com.alejandro.mtomobile.feature.production.ui.AddEntriesRoute
 import com.alejandro.mtomobile.feature.production.ui.AddMaterialRoute
 import com.alejandro.mtomobile.feature.production.ui.AddMaterialScreen
@@ -64,6 +70,7 @@ fun MtoApp(viewModel: MainViewModel) {
                         HomeScreen(
                             onSignOut = viewModel::onSignOutClicked,
                             onOpenProduction = { navController.navigate(ReportsRoute) },
+                            onOpenMaintenance = { navController.navigate(ShiftsRoute) },
                         )
                     }
                     composable<ReportsRoute> {
@@ -83,6 +90,9 @@ fun MtoApp(viewModel: MainViewModel) {
                             onAddMaterial = { id -> navController.navigate(AddMaterialRoute(id)) },
                         )
                     }
+                    composable<ShiftsRoute> { ShiftsScreen(onBack = navController::popBackStack, onOpenShift = { id -> navController.navigate(ShiftRoute(id)) }) }
+                    composable<ShiftRoute> { ShiftScreen(onBack = navController::popBackStack, onOpenTask = { id -> navController.navigate(TaskRoute(id)) }) }
+                    composable<TaskRoute> { TaskScreen(onBack = navController::popBackStack) }
                     composable<ProgressRoute> {
                         ProgressScreen(onBack = navController::popBackStack, onOpenTrack = { id -> navController.navigate(TrackProgressRoute(id)) })
                     }

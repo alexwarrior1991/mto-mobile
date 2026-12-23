@@ -51,6 +51,10 @@ Módulos Gradle; las versiones, en `gradle/libs.versions.toml` y en ningún otro
 - `:feature:production` — `remote/` (Retrofit: `ProductionApi`, `ConfigurationApi` y sus DTO), `data/`
   (`ProductionSynchronizer`, `ProductionRepository`, `ProductionSyncWorker` y su planificador), `model/` (lo
   que pintan las pantallas) y `ui/` (la lista de partes y la ficha de uno).
+- `:feature:maintenance` — lo mismo para `mto-maintenance`: `remote/` (`MaintenanceApi` y sus DTO), `data/`
+  (`MaintenanceSynchronizer`, `MaintenanceOutbox`, `MaintenanceRepository`, sus dos `Worker` y su planificador),
+  `model/` y `ui/` (turnos, un turno, una tarea). No depende de producción; lo que comparten (`MtoTopBar`,
+  `MtoChoice`…, el `Decimal` y la `PageDto` de un servicio) vive en `:core:designsystem` y `:core:network`.
 
 `:app` lleva además `SessionDataCoordinator`, que ata los datos del dispositivo a la sesión. Cada fase
 añade su `:feature:<módulo>`.
@@ -147,6 +151,18 @@ añade su `:feature:<módulo>`.
   equipo se lleva la de sus vías al sincronizar; quien lo ve todo trae el resumen de todas y la tira de la vía que
   abre (`refreshStrip`). Sin cobertura se ve la guardada, y la pantalla dice de cuándo es. Un estado de celda que no
   se conoce se pinta como pendiente; una fila de la tira se dibuja en un solo `Canvas`, no una casilla por elemento.
+- **Mantenimiento tiene su propia cola** (`maintenance_operation`, `MaintenanceOutbox`), con las reglas de la de
+  producción (primero en el dispositivo, en orden, una pasada a la vez, sin respuesta se queda, un no queda a la
+  vista, primero sube y después baja, un turno con algo en la cola no se pisa) y una diferencia: **ni iniciar ni
+  completar una tarea son idempotentes en `mto-maintenance`, y no llevan clave**. Un reintento tras una respuesta
+  perdida es un 409 `TRN-001`, y se reconcilia **leyendo la tarea**: iniciada o ya completada (para un inicio),
+  completada (para completar), era la respuesta perdida; cualquier otro estado es un rechazo de verdad. Es lo que
+  hace `mto-field` con las mismas dos llamadas. Un punto del checklist viaja como merge-patch sin versión (lo
+  vacío, a `null`; el número, como literal): varias ediciones del mismo punto son una operación.
+- **En mantenimiento solo se ofrece lo que el dispositivo sabe que cabe**: iniciar, una tarea pendiente; completar,
+  una abierta con lo que exige medida ya contestado; las dos, con su turno en curso. Lo demás (la orden en curso,
+  el corte del turno, el equipo que exige un tipo de tarea, el ámbito por EP) lo dice el servicio, y vuelve como
+  un rechazo con su código (`TRN-001`, `SHF-001`, `SCP-403`).
 - **Las reglas del servicio se copian solo para no ofrecer lo que va a rechazar** (`ProgressRules`: qué elemento
   admite una actividad, `WorkElement.admits`; dónde se ancla la catenaria; a qué tramos aplica una actividad de
   tendido; un parte por equipo, fecha y turno), porque sin cobertura no se le puede preguntar. Decide el servicio:
@@ -163,6 +179,7 @@ interceptores real contra un gateway simulado), `DatabaseLayerTest` (los DAO con
 Robolectric), `ProductionLayerTest` (producción de punta a punta: Retrofit contra un gateway simulado y la
 base de verdad; se comprueba lo que queda en el dispositivo y lo que se pidió; el gateway simulado se cae,
 pierde la respuesta de una escritura ya aplicada y rechaza, y así se prueba la cola de salida: una vez, en orden,
-con su clave, y lo rechazado con su motivo) y `ViewLayerTest` (lo que
+con su clave, y lo rechazado con su motivo), `MaintenanceLayerTest` (lo mismo contra un `mto-maintenance`
+simulado, que como el de verdad no repite un inicio ni un completado) y `ViewLayerTest` (lo que
 deciden los ViewModel). Todo corre en JVM; las corrutinas, con `runTest` y su planificador. Lo que necesita un dispositivo (el Keystore, la
 Custom Tab) queda detrás de una interfaz con su doble.

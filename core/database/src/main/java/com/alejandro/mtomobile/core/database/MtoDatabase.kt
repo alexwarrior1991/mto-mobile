@@ -27,10 +27,12 @@ import javax.inject.Singleton
         ReportEntryEntity::class, ReportMaterialEntity::class, SyncStateEntity::class, DataOwnerEntity::class,
         PendingOperationEntity::class, StockMaterialEntity::class, StockWarehouseEntity::class,
         TrackProgressEntity::class, TrackStripEntity::class,
+        MaintenanceShiftEntity::class, MaintenanceTaskEntity::class, MaintenanceCheckItemEntity::class,
+        MaintenanceTaskTypeEntity::class, MaintenanceOperationEntity::class,
     ],
-    version = 4,
+    version = 5,
     // De la 2 a la 3 solo se añade (dos tablas y una columna): Room la escribe a partir de los dos esquemas.
-    autoMigrations = [AutoMigration(from = 2, to = 3), AutoMigration(from = 3, to = 4)],
+    autoMigrations = [AutoMigration(from = 2, to = 3), AutoMigration(from = 3, to = 4), AutoMigration(from = 4, to = 5)],
     exportSchema = true,
 )
 @TypeConverters(Converters::class)
@@ -41,6 +43,8 @@ abstract class MtoDatabase : RoomDatabase() {
     abstract fun outboxDao(): OutboxDao
     abstract fun stockDao(): StockDao
     abstract fun progressDao(): ProgressDao
+    abstract fun maintenanceDao(): MaintenanceDao
+    abstract fun maintenanceOutboxDao(): MaintenanceOutboxDao
 }
 
 /**
@@ -85,4 +89,6 @@ object DatabaseModule {
     @Provides fun outboxDao(database: MtoDatabase): OutboxDao = database.outboxDao()
     @Provides fun stockDao(database: MtoDatabase): StockDao = database.stockDao()
     @Provides fun progressDao(database: MtoDatabase): ProgressDao = database.progressDao()
+    @Provides fun maintenanceDao(database: MtoDatabase): MaintenanceDao = database.maintenanceDao()
+    @Provides fun maintenanceOutboxDao(database: MtoDatabase): MaintenanceOutboxDao = database.maintenanceOutboxDao()
 }
