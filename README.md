@@ -61,9 +61,21 @@ Con Docker en marcha, desde `mto-platform`:
 docker compose --profile all up -d && ./keycloak/apply-partials.sh
 ```
 
-`apply-partials.sh` no es opcional, tampoco con la plataforma ya levantada de antes: crea en Keycloak el
-cliente `mto-mobile` y da a los usuarios de desarrollo el rol por defecto del realm, con `offline_access`.
-Sin él la entrada acaba en «No se ha podido completar la entrada (not_allowed)».
+`apply-partials.sh` va cada vez que Keycloak empieza de cero: ensambla el realm y da a los usuarios de
+desarrollo el rol por defecto del realm, con `offline_access`. Sin él la entrada acaba en «No se ha podido
+completar la entrada (not_allowed)».
+
+El cliente `mto-mobile` no lo trae ese guion, sino el realm base (`keycloak/mto-realm-local.json` de
+`mto-platform`), que Keycloak solo importa al crear su contenedor. Si tu Keycloak es anterior al cliente, su
+página de entrada dice «Cliente no encontrado» y hay que crearlo de nuevo:
+
+```bash
+docker compose up -d --force-recreate --wait keycloak && ./keycloak/apply-partials.sh
+```
+
+Las dos órdenes tocan solo Keycloak, no los datos de los servicios, pero los usuarios que hayas creado tú en
+el realm se pierden con la primera. Repetir solo `apply-partials.sh` los conserva, aunque les quita sus
+perfiles, porque los vuelve a crear: hay que asignárselos otra vez.
 
 ### 3. Abrir el proyecto
 
@@ -124,7 +136,11 @@ en vez de `10.0.2.2`.
 | `produccion.encargado` | los partes de producción |
 | `produccion.responsable` | aprobar y rechazar partes |
 | `mantenimiento.tecnico` | los turnos y las tareas de mantenimiento |
-| `campo.tecnico1` | el corte en vivo |
+| `equipo.supervisor` | el corte en vivo, en el turno de cualquier equipo |
+
+Al corte se entra desde un turno, así que hace falta ver los turnos (`maintenance-read`) además del canal
+(`field-team`). `campo.tecnico1` y `campo.responsable` solo tienen el canal: aquí no llegan al corte. Quien no
+lleva `field-supervise`, como un jefe de equipo, entra solo en los turnos de cuya dotación forma parte.
 
 ### 7. Qué probar
 
@@ -133,7 +149,9 @@ en vez de `10.0.2.2`.
 2. **Sin cobertura**: con el modo avión del emulador, crea un parte y registra avance; al quitarlo, lo
    pendiente sube solo y aparece en la web.
 3. **Mantenimiento**: lo mismo con un turno que tenga tareas.
-4. **Corte en vivo**: necesita además `mto-field` levantado y un supervisor que abra el corte.
+4. **Corte en vivo**: necesita además `mto-field` levantado y un supervisor que abra el corte sobre ese
+   turno. La aplicación no lo abre: se hace con `grpcurl` y `campo.responsable`, como en
+   `docs/grpc/field-api.md` de `mto-field`.
 
 Si algo falla, la pestaña **Logcat** de Android Studio, filtrada por `com.alejandro.mtomobile`, enseña el error.
 
