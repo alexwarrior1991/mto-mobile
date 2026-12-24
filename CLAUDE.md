@@ -59,6 +59,10 @@ Módulos Gradle; las versiones, en `gradle/libs.versions.toml` y en ningún otro
   primer plano, los avisos y el módulo de Hilt) y `ui/` (su pantalla). Sus tablas, en `core/database/FieldStore.kt`.
 - `:feature:inbox` — la bandeja de avisos de `mto-notification` (`Inbox.kt`: la API, la sincronización, el aviso
   del sistema y su planificador; `InboxScreen.kt`). Su tabla, en `core/database/InboxStore.kt`.
+- `:feature:infrastructure` — la consulta de los maestros de `mto-configuration` (`Infrastructure.kt`: la API, la
+  sincronización, el repositorio y su planificador; `InfraModels.kt`, lo que se lee de cada maestro; `InfraGeometry.kt`,
+  las cuentas puras de los dos dibujos; `InfraDrawings.kt`, los dibujos; `InfraViewModels.kt` e `InfraScreens.kt`).
+  Sus tablas, en `core/database/InfraStore.kt`.
 - `:feature:maintenance` — lo mismo para `mto-maintenance`: `remote/` (`MaintenanceApi` y sus DTO), `data/`
   (`MaintenanceSynchronizer`, `MaintenanceOutbox`, `MaintenanceRepository`, sus dos `Worker` y su planificador),
   `model/` y `ui/` (turnos, un turno, una tarea). No depende de producción; lo que comparten (`MtoTopBar`,
@@ -213,6 +217,24 @@ añade su `:feature:<módulo>`.
   admite una actividad, `WorkElement.admits`; dónde se ancla la catenaria; a qué tramos aplica una actividad de
   tendido; un parte por equipo, fecha y turno), porque sin cobertura no se le puede preguntar. Decide el servicio:
   una regla nueva allí se copia aquí, y lo que aun así no valga vuelve rechazado con su motivo.
+- **La infraestructura es de consulta y vive entera en el dispositivo** (`InfrastructureSynchronizer`, con
+  `config-read`): los siete maestros se piden a su `/filter` página a página, a la vez, y **solo se guardan cuando
+  han llegado todos** (una pasada a medias no deja media infraestructura). Cada fila de `infra_item` lleva lo que
+  pide una lista (nombre, detalle, vía, estación, paquete, KP, orden) y el JSON del maestro tal como llegó, que es
+  de donde sale su ficha: una clave nueva del servicio no cambia el esquema. Un seccionador en un poste se guarda
+  con la vía y el KP de su poste. No hay cola de salida: aquí no se escribe nada.
+  - **Los dos dibujos son los de la web, y sus cuentas son puras** (`InfraGeometry.kt`, sin Android): la sección de
+    un perfil es `profileDrawing.js` de mto-frontend (a escala, las unidades del maestro, lo que falta a trazos y
+    sin cota, lo que se sale en su tope) y el esquema de una vía sigue las reglas de `schematicLayout.js` (un KP va
+    a su vano; un tramo de más de 1.000 m entre postes no es un vano; a más de 500 m de los extremos no es de la
+    vía). Un cambio allí se trae aquí. La estación de cada poste se calcula en el dispositivo, de lo primero a lo
+    último de lo suyo en la vía (seccionadores, aisladores y accesos), porque `stationZones` solo lo da el esquema
+    del servicio y sin cobertura no se le puede pedir.
+  - **El esquema es una casilla por poste en una lista perezosa** (`TrackSchematicRow`): una vía tiene cientos de
+    postes y solo se dibujan los que se ven. Un KP se dice en km+m (`formatKp`) y un número, como lo dio el
+    servicio (`NumberText`), sin pasar por coma flotante.
+  - **Las pantallas se adaptan al ancho**: las listas son rejillas (`GridCells.Adaptive`) y la ficha de un perfil
+    pone el dibujo junto a los datos desde 840 dp. Se usa en teléfonos y en tabletas.
 - **Todo texto de pantalla es un recurso**, en `values` (inglés) y `values-es`. Un idioma nuevo va también
   a `locales_config.xml` y a `localeFilters`.
 - **Solo licencias libres** (Apache-2.0, MIT, BSD, y OFL-1.1 para la fuente).
@@ -228,6 +250,10 @@ pierde la respuesta de una escritura ya aplicada y rechaza, y así se prueba la 
 con su clave, y lo rechazado con su motivo), `MaintenanceLayerTest` (lo mismo contra un `mto-maintenance`
 simulado, que como el de verdad no repite un inicio ni un completado), `FieldLayerTest` (el stub de verdad contra
 un `mto-field` simulado en proceso: órdenes, acuses, cortes de red, reanudación y cada cierre), `InboxLayerTest`
-(la bandeja: lo nuevo suena una vez, lo leído sin cobertura sube después) y `ViewLayerTest` (lo que
+(la bandeja: lo nuevo suena una vez, lo leído sin cobertura sube después), `InfrastructureLayerTest` (la
+infraestructura contra un `mto-configuration` simulado: lo que queda en el dispositivo, la búsqueda, una pasada a
+medias que no borra nada, y las cuentas de la sección y del esquema), `InfrastructureScreensTest` (la excepción
+planeada: sus pantallas compuestas y pintadas de verdad con Robolectric a tamaño de teléfono y de tableta; con
+`MTO_SCREENSHOTS=<carpeta>` deja una imagen de cada una) y `ViewLayerTest` (lo que
 deciden los ViewModel). Todo corre en JVM; las corrutinas, con `runTest` y su planificador. Lo que necesita un dispositivo (el Keystore, la
 Custom Tab) queda detrás de una interfaz con su doble.

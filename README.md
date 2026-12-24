@@ -20,6 +20,27 @@ servicios; aquí solo se evita ofrecer lo que va a fallar.
 | 5 | `mto-field`: el canal en vivo del corte por gRPC, con la pantalla apagada: mensajes del supervisor, desalojo con acuse, «fuera de vía», kp y cuenta atrás | hecha (sin probar en un dispositivo) |
 | 6 | Avisos: la bandeja de `mto-notification` en el móvil, con aviso del sistema de lo nuevo (preguntando, sin push). Publicación: variante firmada con R8 y su flujo por etiqueta | hecha (el push de verdad, pendiente de decidir) |
 
+| 7 | Infraestructura de consulta: paquetes, estaciones, vías, perfiles, seccionadores, aisladores y accesos de `mto-configuration` en el dispositivo, con el esquema de cada vía y la sección de cada perfil dibujados, en teléfono y en tableta | hecha (sin probar en un dispositivo) |
+
+### Consultar la infraestructura
+
+Con `config-read`, Inicio ofrece **Infraestructura**. Al entrar (y cada 12 horas con red, o con «Actualizar») se
+traen los siete maestros de `mto-configuration` y se guardan en el dispositivo: después se consultan sin cobertura,
+y la pantalla dice de cuándo son.
+
+- **Buscar** por nombre, código o lo que acompaña a cada cosa (sin mayúsculas ni tildes), o recorrer vías,
+  estaciones y paquetes.
+- **Una vía**: sus estaciones, su **esquema** (un poste por perfil en su orden físico, el hilo de contacto con su
+  descentramiento, el segundo hilo de un solape, los vanos, los seccionadores de cada poste, los aisladores de
+  sección entre sus postes y la banda de cada estación; se desliza hacia los lados y tocar un poste abre su perfil)
+  y sus perfiles, seccionadores, aisladores y accesos.
+- **Un perfil**: su **sección a escala** con sus cotas (el dibujo de la ficha de la web) y todos sus datos: poste,
+  medidas, cimentación y anclajes, cada ménsula con su color, y sus seccionadores; abajo, el anterior y el
+  siguiente de su vía.
+- En una tableta las listas ganan columnas y la sección de un perfil se queda al lado de sus datos.
+
+Es solo consulta: los maestros se cambian en la web.
+
 ## Stack
 
 Kotlin 2.3, Jetpack Compose con Material 3, una sola actividad, Navigation Compose con rutas tipadas,

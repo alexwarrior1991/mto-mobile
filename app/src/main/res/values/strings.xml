@@ -31,4 +31,6 @@
     </plurals>
     <string name="home_inbox">Notifications</string>
     <string name="home_inbox_unread">Notifications · %1$d unread</string>
+    <string name="home_module_infrastructure">Infrastructure</string>
+    <string name="home_module_infrastructure_text">Stations, tracks and profiles, with their drawings. Also without coverage.</string>
 </resources>

@@ -34,4 +34,5 @@ include(":feature:production")
 include(":feature:maintenance")
 include(":feature:field")
 include(":feature:inbox")
+include(":feature:infrastructure")
  
