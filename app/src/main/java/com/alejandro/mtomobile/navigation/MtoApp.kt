@@ -16,6 +16,19 @@ import com.alejandro.mtomobile.MainViewModel
 import com.alejandro.mtomobile.core.auth.SessionState
 import com.alejandro.mtomobile.feature.field.ui.FieldRoute
 import com.alejandro.mtomobile.feature.inbox.InboxRoute
+import com.alejandro.mtomobile.feature.infrastructure.InfraElementRoute
+import com.alejandro.mtomobile.feature.infrastructure.InfraElementScreen
+import com.alejandro.mtomobile.feature.infrastructure.InfraKind
+import com.alejandro.mtomobile.feature.infrastructure.InfraPackageRoute
+import com.alejandro.mtomobile.feature.infrastructure.InfraPackageScreen
+import com.alejandro.mtomobile.feature.infrastructure.InfraProfileRoute
+import com.alejandro.mtomobile.feature.infrastructure.InfraProfileScreen
+import com.alejandro.mtomobile.feature.infrastructure.InfraRoute
+import com.alejandro.mtomobile.feature.infrastructure.InfraStationRoute
+import com.alejandro.mtomobile.feature.infrastructure.InfraStationScreen
+import com.alejandro.mtomobile.feature.infrastructure.InfraTrackRoute
+import com.alejandro.mtomobile.feature.infrastructure.InfraTrackScreen
+import com.alejandro.mtomobile.feature.infrastructure.InfrastructureScreen
 import com.alejandro.mtomobile.feature.inbox.InboxScreen
 import com.alejandro.mtomobile.feature.field.ui.FieldScreen
 import com.alejandro.mtomobile.feature.maintenance.ui.ShiftRoute
@@ -76,6 +89,7 @@ fun MtoApp(viewModel: MainViewModel) {
                             onOpenProduction = { navController.navigate(ReportsRoute) },
                             onOpenMaintenance = { navController.navigate(ShiftsRoute) },
                             onOpenInbox = { navController.navigate(InboxRoute) },
+                            onOpenInfrastructure = { navController.navigate(InfraRoute) },
                         )
                     }
                     composable<ReportsRoute> {
@@ -103,6 +117,24 @@ fun MtoApp(viewModel: MainViewModel) {
                         )
                     }
                     composable<InboxRoute> { InboxScreen(onBack = navController::popBackStack) }
+                    // La consulta de infraestructura: abrir un maestro desde cualquier lista lleva a su pantalla.
+                    val openInfra = { kind: String, id: Long ->
+                        navController.navigate(
+                            when (kind) {
+                                InfraKind.PACKAGES -> InfraPackageRoute(id)
+                                InfraKind.STATIONS -> InfraStationRoute(id)
+                                InfraKind.TRACKS -> InfraTrackRoute(id)
+                                InfraKind.PROFILES -> InfraProfileRoute(id)
+                                else -> InfraElementRoute(kind, id)
+                            },
+                        )
+                    }
+                    composable<InfraRoute> { InfrastructureScreen(onBack = navController::popBackStack, onOpen = openInfra) }
+                    composable<InfraPackageRoute> { InfraPackageScreen(onBack = navController::popBackStack, onOpen = openInfra) }
+                    composable<InfraStationRoute> { InfraStationScreen(onBack = navController::popBackStack, onOpen = openInfra) }
+                    composable<InfraTrackRoute> { InfraTrackScreen(onBack = navController::popBackStack, onOpen = openInfra) }
+                    composable<InfraProfileRoute> { InfraProfileScreen(onBack = navController::popBackStack, onOpen = openInfra) }
+                    composable<InfraElementRoute> { InfraElementScreen(onBack = navController::popBackStack, onOpen = openInfra) }
                     composable<FieldRoute> { FieldScreen(onBack = navController::popBackStack) }
                     composable<TaskRoute> { TaskScreen(onBack = navController::popBackStack) }
                     composable<ProgressRoute> {

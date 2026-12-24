@@ -31,14 +31,19 @@ interface AuthModule {
     fun secretCipher(cipher: KeystoreCipher): SecretCipher
 
     companion object {
-        /** Nada espera a Keycloak sin plazo: 2 s para conectar y 5 s para la respuesta, como en los servicios. */
+        /**
+         * Nada espera a Keycloak sin plazo, pero el plazo es el de un móvil y no el de un servicio: 10 s para
+         * conectar, 10 s por lectura y 20 s la llamada entera (como una llamada a la API). Con los 2 s de los
+         * servicios, que hablan dentro de un centro de datos, la entrada fallaba con mala cobertura y en el
+         * emulador, donde solo abrir la conexión con la máquina puede pasar de 2 s.
+         */
         @Provides
         @Singleton
         @AuthHttpClient
         fun authHttpClient(): OkHttpClient = OkHttpClient.Builder()
-            .connectTimeout(Duration.ofSeconds(2))
-            .readTimeout(Duration.ofSeconds(5))
-            .callTimeout(Duration.ofSeconds(8))
+            .connectTimeout(Duration.ofSeconds(10))
+            .readTimeout(Duration.ofSeconds(10))
+            .callTimeout(Duration.ofSeconds(20))
             .build()
 
         @Provides

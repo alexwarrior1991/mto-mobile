@@ -159,6 +159,8 @@ class DatabaseLayerTest {
             assertEquals("k-1", current.outboxDao().operationsOfOnce("local-1").single().idempotencyKey)
             // Lo nuevo de la versión 3 está: el catálogo del almacén, vacío hasta la siguiente sincronización.
             assertEquals(0, current.stockDao().materialCount().first())
+            // Y lo de la 9: la infraestructura de consulta, vacía hasta que se traiga.
+            assertTrue(current.infraDao().counts().first().isEmpty())
         } finally {
             current.close()
         }

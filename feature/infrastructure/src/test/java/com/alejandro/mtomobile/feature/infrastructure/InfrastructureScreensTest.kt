@@ -1,0 +1,194 @@
+package com.alejandro.mtomobile.feature.infrastructure
+
+import android.graphics.Bitmap
+import androidx.compose.material3.Surface
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithContentDescription
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.performClick
+import com.alejandro.mtomobile.core.database.InfraSummary
+import com.alejandro.mtomobile.core.designsystem.MtoTheme
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+import java.io.File
+
+/**
+ * Las pantallas de la consulta, compuestas y pintadas de verdad en JVM a tamaño de teléfono y de tableta: que
+ * enseñan lo que tienen que enseñar, que abrir algo lleva a ello y que el dibujo sale. Con
+ * la variable de entorno `MTO_SCREENSHOTS=<carpeta>` deja además una imagen de cada una, para mirarlas.
+ */
+@RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(sdk = [34], qualifiers = PHONE)
+class InfrastructureScreensTest {
+
+    @get:Rule
+    val compose = createComposeRule()
+
+    private val opened = ArrayList<Pair<String, Long>>()
+    private val open: OpenInfra = { kind, id -> opened += kind to id }
+
+    @Test
+    fun theEntryListsWhatThereIsAndOpensIt() {
+        show("home-phone") { InfrastructureContent(homeState(), onOpen = open) }
+        compose.onNodeWithText("VIA 1").assertIsDisplayed().performClick()
+        assertEquals(listOf(InfraKind.TRACKS to 100L), opened)
+        // De cuándo es lo que se ve, siempre a la vista.
+        compose.onNodeWithText("Data from", substring = true).assertIsDisplayed()
+    }
+
+    @Test
+    fun whatIsSearchedShowsWhatItIsAndWhereItIs() {
+        val results = listOf(summary(InfraKind.PROFILES, 1001, "P-002", "HEB200 · C1 / C2", kp = "17575"), summary(InfraKind.STATIONS, 10, "MOM", "Modiin Merkaz"))
+        show("search-phone") { InfrastructureContent(homeState().copy(query = "p-00", results = results), onOpen = open) }
+        compose.onNodeWithText("2 results").assertIsDisplayed()
+        compose.onNodeWithText("17+575").assertIsDisplayed()
+        compose.onNodeWithText("P-002").performClick()
+        assertEquals(listOf(InfraKind.PROFILES to 1001L), opened)
+    }
+
+    @Test
+    fun aTrackShowsItsSchematicWithItsPolesAndTappingOneOpensItsProfile() {
+        show("track-phone") { InfraTrackContent(trackState(), onOpen = open) }
+        // Una casilla por poste, con su código y su KP; tocarla abre su ficha.
+        compose.onNodeWithContentDescription("Profile P-1, KP 17+850").assertIsDisplayed().performClick()
+        assertEquals(listOf(InfraKind.PROFILES to 1L), opened)
+        compose.onNodeWithText("Track schematic").assertIsDisplayed()
+        assertTrue(compose.onAllNodesWithContentDescription("Profile P-", substring = true).fetchSemanticsNodes().size >= 2)
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = TABLET)
+    fun onATabletTheTrackUsesTheWidthAndTheListsGainColumns() {
+        show("track-tablet") { InfraTrackContent(trackState(), onOpen = open) }
+        // Con el ancho de una tableta caben en pantalla todos los postes del ejemplo.
+        assertEquals(6, compose.onAllNodesWithContentDescription("Profile P-", substring = true).fetchSemanticsNodes().size)
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = TABLET)
+    fun onATabletTheListsGainColumns() {
+        show("home-tablet") { InfrastructureContent(homeState(), onOpen = open) }
+        // Las tres vías del ejemplo caben en una fila: están a la misma altura.
+        val tops = listOf("VIA 1", "VIA 2", "VIA 3 APARTADERO").map { compose.onNodeWithText(it).fetchSemanticsNode().boundsInRoot.top }
+        assertEquals(1, tops.distinct().size)
+    }
+
+    @Test
+    fun aProfileShowsItsSectionAndAllItsData() {
+        show("profile-phone") { InfraProfileContent(profileState(), onOpen = open) }
+        compose.onNodeWithContentDescription("Drawing of the section at the pole, to scale").assertIsDisplayed()
+        compose.onNodeWithText("Section at the pole").assertIsDisplayed()
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = TABLET)
+    fun onATabletTheSectionStaysBesideTheData() {
+        show("profile-tablet") { InfraProfileContent(profileState(), onOpen = open) }
+        // El dibujo y los datos, a la vez: sin deslizar se ven la sección y las ménsulas.
+        compose.onNodeWithContentDescription("Drawing of the section at the pole, to scale").assertIsDisplayed()
+        compose.onNodeWithText("Cantilever 1").assertIsDisplayed()
+        compose.onNodeWithText("Track VIA 1").performClick()
+        assertEquals(listOf(InfraKind.TRACKS to 100L), opened)
+    }
+
+    @Test
+    fun anElementSaysItsDataAndLinksToWhatItNames() {
+        val state = InfraElementUiState(
+            loading = false, kind = InfraKind.INSULATORS,
+            insulator = InsulatorData(id = 300, name = "AS-1", enabled = true, stationId = 10, kp = "17600.000", installationType = "TRACK_CONNECTION", trackId = 100, connectedTrackId = 101,
+                switches = listOf(SwitchData("W31", "17590.000", 9, 100))),
+            names = names,
+        )
+        show("element-phone") { androidx.compose.foundation.layout.Column { InfraElementContent(state, open) } }
+        compose.onNodeWithText("17+600").assertIsDisplayed()
+        compose.onNodeWithText("Track connection").assertIsDisplayed()
+        compose.onNodeWithText("1:9").assertIsDisplayed()
+        compose.onNodeWithText("Station MOM").performClick()
+        assertEquals(listOf(InfraKind.STATIONS to 10L), opened)
+    }
+
+    private fun show(name: String, content: @Composable () -> Unit) {
+        compose.setContent { MtoTheme(darkTheme = false) { Surface { content() } } }
+        compose.waitForIdle()
+        System.getenv("MTO_SCREENSHOTS")?.let { folder ->
+            val bitmap = compose.onRoot().captureToImage().asAndroidBitmap()
+            File(folder).mkdirs()
+            File(folder, "$name.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        }
+    }
+
+    private val names = InfraNames(tracks = mapOf(100L to "VIA 1", 101L to "VIA 2"), stations = mapOf(10L to "MOM", 11L to "NET"), packages = mapOf(1L to "EP1"))
+
+    private fun summary(kind: String, id: Long, name: String, detail: String? = null, kp: String? = null, enabled: Boolean = true, packageId: Long? = null, trackId: Long? = null, stationId: Long? = null) =
+        InfraSummary(kind, id, name, detail, packageId, trackId, stationId, kp, null, enabled)
+
+    private fun homeState() = InfraHomeUiState(
+        loading = false, allowed = true, freshness = InfraFreshness(syncedAt = System.currentTimeMillis() - 3_600_000),
+        counts = mapOf(InfraKind.TRACKS to 3, InfraKind.STATIONS to 2, InfraKind.PACKAGES to 1, InfraKind.PROFILES to 340),
+        packages = listOf(summary(InfraKind.PACKAGES, 1, "EP1", "2026-01-01 → 2027-06-30")),
+        stations = listOf(summary(InfraKind.STATIONS, 10, "MOM", "Modiin Merkaz", packageId = 1), summary(InfraKind.STATIONS, 11, "NET", "Netanya", packageId = 1)),
+        tracks = listOf(
+            summary(InfraKind.TRACKS, 100, "VIA 1", packageId = 1), summary(InfraKind.TRACKS, 101, "VIA 2", packageId = 1, enabled = false),
+            summary(InfraKind.TRACKS, 102, "VIA 3 APARTADERO", packageId = 1),
+        ),
+        names = names,
+    )
+
+    private fun profiles(): List<ProfileData> {
+        fun pole(id: Long, kp: String, stagger: String, second: String? = null, disconnector: String? = null, sectioning: String? = null) = ProfileData(
+            id = id, profileId = "P-$id", kp = kp, span = "50.000", trackId = 100, poleType = LovRef(code = "HEB200"),
+            cantilevers = listOfNotNull(CantileverData(stagger = stagger, cwHeight = "5.3", catenaryHeight = "1.4"), second?.let { CantileverData(stagger = it) }),
+            disconnectors = listOfNotNull(disconnector?.let { DisconnectorData(id = 200, name = it) }),
+            sectionings = listOfNotNull(sectioning?.let { LovRef(code = it) }),
+        )
+        return listOf(
+            pole(1, "17850", "-20"), pole(2, "17900", "20", disconnector = "SEC-A"), pole(3, "17950", "-20", second = "20", sectioning = "S1"),
+            pole(4, "18000", "20", second = "-20"), pole(5, "18050", "-20"), pole(6, "18100", "20"),
+        )
+    }
+
+    private fun trackState(): InfraTrackUiState {
+        val insulators = listOf(InsulatorData(id = 300, name = "AS-1", kp = "17925", installationType = "IN_TRACK"), InsulatorData(id = 301, name = "AS-2", kp = "18075", installationType = "TRACK_CONNECTION"))
+        val schematic = trackSchematic(profiles(), insulators, listOf(StationMark("MOM", 17860.0), StationMark("MOM", 17925.0)))
+        return InfraTrackUiState(
+            loading = false, data = TrackData(id = 100, name = "VIA 1", enabled = true, executionPackageId = 1, stationIds = listOf(10, 11)),
+            stations = listOf(summary(InfraKind.STATIONS, 10, "MOM", "Modiin Merkaz"), summary(InfraKind.STATIONS, 11, "NET", "Netanya")),
+            profiles = profiles().map { summary(InfraKind.PROFILES, it.id, it.profileId!!, "HEB200 · C1", kp = it.kp, trackId = 100) },
+            disconnectors = listOf(summary(InfraKind.DISCONNECTORS, 200, "SEC-A", "SurgeA · P-2", kp = "17900", stationId = 10)),
+            insulators = listOf(summary(InfraKind.INSULATORS, 300, "AS-1", "IN_TRACK", kp = "17925", stationId = 10)),
+            schematic = schematic, names = names,
+        )
+    }
+
+    private fun profileState(): InfraProfileUiState {
+        val data = ProfileData(
+            id = 1001, profileId = "P-002", kp = "17575", orderInTrack = 2, span = "52.500", trackId = 100,
+            poleGaugeLocation = "2800", railPoleDistance = "500", heightCantileverSupport = "6200",
+            poleType = LovRef(code = "HEB200", description = "HEB 200"), supportType = LovRef(code = "POLE"), profileStatus = LovRef(code = "BUILT", description = "Built"),
+            foundation = LovRef(code = "F-12"), sectionings = listOf(LovRef(code = "S1")),
+            cantilevers = listOf(
+                CantileverData(id = 1, cwHeight = "5.3", stagger = "-20", catenaryHeight = "1.4", armAngle = "-8", cantileverType = LovRef(code = "C1"), steadyArm = SteadyArmData(1150, LovRef(code = "BA1"))),
+                CantileverData(id = 2, cwHeight = "5.25", stagger = "20", catenaryHeight = "1.4", cantileverType = LovRef(code = "C2"), steadyArm = SteadyArmData(1150, LovRef(code = "BA1"))),
+            ),
+            disconnectors = listOf(DisconnectorData(id = 200, name = "SEC-A", disconnectorFunction = LovRef(code = "SurgeA"))),
+        )
+        return InfraProfileUiState(loading = false, data = data, section = profileSection(data), trackName = "VIA 1", position = 2, count = 340)
+    }
+
+}
+
+private const val PHONE = "w411dp-h891dp-xxhdpi"
+private const val TABLET = "w1280dp-h800dp-xhdpi"

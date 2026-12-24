@@ -35,14 +35,28 @@ import com.alejandro.mtomobile.R
 import com.alejandro.mtomobile.core.designsystem.MtoTheme
 
 @Composable
-fun HomeScreen(onSignOut: () -> Unit, onOpenProduction: () -> Unit, onOpenMaintenance: () -> Unit = {}, onOpenInbox: () -> Unit = {}, viewModel: HomeViewModel = hiltViewModel()) {
+fun HomeScreen(
+    onSignOut: () -> Unit,
+    onOpenProduction: () -> Unit,
+    onOpenMaintenance: () -> Unit = {},
+    onOpenInbox: () -> Unit = {},
+    onOpenInfrastructure: () -> Unit = {},
+    viewModel: HomeViewModel = hiltViewModel(),
+) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
-    HomeContent(state, onSignOut, onOpenProduction, onOpenMaintenance, onOpenInbox)
+    HomeContent(state, onSignOut, onOpenProduction, onOpenMaintenance, onOpenInbox, onOpenInfrastructure)
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun HomeContent(state: HomeUiState, onSignOut: () -> Unit, onOpenProduction: () -> Unit, onOpenMaintenance: () -> Unit = {}, onOpenInbox: () -> Unit = {}) {
+private fun HomeContent(
+    state: HomeUiState,
+    onSignOut: () -> Unit,
+    onOpenProduction: () -> Unit,
+    onOpenMaintenance: () -> Unit = {},
+    onOpenInbox: () -> Unit = {},
+    onOpenInfrastructure: () -> Unit = {},
+) {
     // Cerrar sesión borra lo guardado en el dispositivo: con cambios sin sincronizar se pregunta antes.
     var confirmSignOut by remember { mutableStateOf(false) }
     if (confirmSignOut) {
@@ -94,7 +108,16 @@ private fun HomeContent(state: HomeUiState, onSignOut: () -> Unit, onOpenProduct
             }
             if (state.production.any) ModuleCard(stringResource(R.string.home_module_production), state.production, onClick = onOpenProduction.takeIf { state.production.read })
             if (state.maintenance.any) ModuleCard(stringResource(R.string.home_module_maintenance), state.maintenance, onClick = onOpenMaintenance.takeIf { state.maintenance.read })
-            if (!state.production.any && !state.maintenance.any) {
+            if (state.infrastructure) {
+                // De consulta: sin lo de «puede leer, escribir…» de los otros módulos.
+                Card(modifier = Modifier.fillMaxWidth().clickable(onClick = onOpenInfrastructure)) {
+                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(stringResource(R.string.home_module_infrastructure), style = MaterialTheme.typography.titleMedium)
+                        Text(stringResource(R.string.home_module_infrastructure_text), style = MaterialTheme.typography.bodyMedium)
+                    }
+                }
+            }
+            if (!state.production.any && !state.maintenance.any && !state.infrastructure) {
                 Text(stringResource(R.string.home_module_none), style = MaterialTheme.typography.bodyMedium)
             }
         }

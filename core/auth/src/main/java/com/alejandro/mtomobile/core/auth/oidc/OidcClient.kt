@@ -20,6 +20,7 @@ import okhttp3.Request
 import okhttp3.Response
 import java.io.IOException
 import java.time.Clock
+import java.util.logging.Logger
 import javax.inject.Inject
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
@@ -106,14 +107,23 @@ class OkHttpOidcClient @Inject constructor(
             val body = withContext(ioDispatcher) { response.body.string() }
             when {
                 response.isSuccessful -> success(body, previousRefreshToken)
-                response.code in 400..499 -> rejection(body) ?: TokenResult.Unreachable(null)
-                else -> TokenResult.Unreachable(null)
+                    .also { if (it is TokenResult.Unreachable) log.warning("Respuesta de token ilegible (${response.code})") }
+                response.code in 400..499 -> rejection(body) ?: unanswered(response.code)
+                else -> unanswered(response.code)
             }
         }
     } catch (e: CancellationException) {
         throw e
     } catch (e: IOException) {
+        // Sin esto, «no se ha podido contactar» no dice con qué: el motivo solo se ve en Logcat.
+        log.warning("Sin respuesta de ${config.tokenEndpoint}: $e")
         TokenResult.Unreachable(e)
+    }
+
+    /** Keycloak contestó, pero no un token ni un error de OAuth: se apunta el estado, nunca el cuerpo. */
+    private fun unanswered(status: Int): TokenResult {
+        log.warning("${config.tokenEndpoint} respondió $status sin un error de OAuth")
+        return TokenResult.Unreachable(null)
     }
 
     private fun success(body: String, previousRefreshToken: String?): TokenResult {
@@ -132,6 +142,11 @@ class OkHttpOidcClient @Inject constructor(
 
     private fun rejection(body: String): TokenResult.Rejected? =
         runCatching { json.decodeFromString<ErrorResponse>(body) }.getOrNull()?.let { TokenResult.Rejected(it.error, it.description) }
+
+    private companion object {
+        /** A Logcat con la etiqueta `MtoAuth`; `java.util.logging`, para que los tests de JVM no necesiten Android. */
+        val log: Logger = Logger.getLogger("MtoAuth")
+    }
 
     @Serializable
     private data class TokenResponse(

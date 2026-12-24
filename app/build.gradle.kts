@@ -87,6 +87,7 @@ dependencies {
     implementation(project(":feature:maintenance"))
     implementation(project(":feature:field"))
     implementation(project(":feature:inbox"))
+    implementation(project(":feature:infrastructure"))
 
     implementation(libs.androidx.activity.compose)
     implementation(libs.androidx.browser)

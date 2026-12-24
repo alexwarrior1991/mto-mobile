@@ -32,4 +32,6 @@
     </plurals>
     <string name="home_inbox">Avisos</string>
     <string name="home_inbox_unread">Avisos · %1$d sin leer</string>
+    <string name="home_module_infrastructure">Infraestructura</string>
+    <string name="home_module_infrastructure_text">Estaciones, vías y perfiles, con sus dibujos. También sin cobertura.</string>
 </resources>

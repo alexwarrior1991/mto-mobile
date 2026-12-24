@@ -20,6 +20,27 @@ servicios; aquí solo se evita ofrecer lo que va a fallar.
 | 5 | `mto-field`: el canal en vivo del corte por gRPC, con la pantalla apagada: mensajes del supervisor, desalojo con acuse, «fuera de vía», kp y cuenta atrás | hecha (sin probar en un dispositivo) |
 | 6 | Avisos: la bandeja de `mto-notification` en el móvil, con aviso del sistema de lo nuevo (preguntando, sin push). Publicación: variante firmada con R8 y su flujo por etiqueta | hecha (el push de verdad, pendiente de decidir) |
 
+| 7 | Infraestructura de consulta: paquetes, estaciones, vías, perfiles, seccionadores, aisladores y accesos de `mto-configuration` en el dispositivo, con el esquema de cada vía y la sección de cada perfil dibujados, en teléfono y en tableta | hecha (sin probar en un dispositivo) |
+
+### Consultar la infraestructura
+
+Con `config-read`, Inicio ofrece **Infraestructura**. Al entrar (y cada 12 horas con red, o con «Actualizar») se
+traen los siete maestros de `mto-configuration` y se guardan en el dispositivo: después se consultan sin cobertura,
+y la pantalla dice de cuándo son.
+
+- **Buscar** por nombre, código o lo que acompaña a cada cosa (sin mayúsculas ni tildes), o recorrer vías,
+  estaciones y paquetes.
+- **Una vía**: sus estaciones, su **esquema** (un poste por perfil en su orden físico, el hilo de contacto con su
+  descentramiento, el segundo hilo de un solape, los vanos, los seccionadores de cada poste, los aisladores de
+  sección entre sus postes y la banda de cada estación; se desliza hacia los lados y tocar un poste abre su perfil)
+  y sus perfiles, seccionadores, aisladores y accesos.
+- **Un perfil**: su **sección a escala** con sus cotas (el dibujo de la ficha de la web) y todos sus datos: poste,
+  medidas, cimentación y anclajes, cada ménsula con su color, y sus seccionadores; abajo, el anterior y el
+  siguiente de su vía.
+- En una tableta las listas ganan columnas y la sección de un perfil se queda al lado de sus datos.
+
+Es solo consulta: los maestros se cambian en la web.
+
 ## Stack
 
 Kotlin 2.3, Jetpack Compose con Material 3, una sola actividad, Navigation Compose con rutas tipadas,
@@ -88,10 +109,12 @@ perfiles, porque los vuelve a crear: hay que asignárselos otra vez.
 ### 4. Crear el emulador
 
 1. **Tools > Device Manager > + > Create Virtual Device**.
-2. Un teléfono cualquiera (un Pixel 8, por ejemplo), con Android 8 (API 26) o posterior.
-3. La imagen del sistema, una **«Google APIs»** y no «Google Play»: las de Google Play no dejan ser root, y
-   el paso 5 lo necesita.
-4. Un nombre sin espacios, por ejemplo `mto`.
+2. Un teléfono cualquiera (un Pixel 8, por ejemplo).
+3. En **API**, la **35** (Android 15). A la aplicación le vale cualquiera desde la 26, pero el emulador avisa de
+   que sus gráficos son inestables por encima de la 35, y con la 37 se queda colgado.
+4. En **Services**, **«Google APIs»** y no «Google Play Store»: las de Google Play no dejan ser root, y el
+   paso 5 lo necesita. La imagen se descarga al pulsar **Finish**.
+5. Un nombre sin espacios, por ejemplo `mto`.
 
 ### 5. Que el emulador encuentre Keycloak
 
@@ -100,25 +123,72 @@ dispositivo, así que el dispositivo tiene que resolver ese nombre hacia tu máq
 emulador). No vale cambiar `mto.issuerUri` a `10.0.2.2`: se entraría, pero cada llamada sería un 401.
 
 `emulator` y `adb` están en el SDK de Android (`emulator/` y `platform-tools/`; la ruta del SDK, en
-**Settings > Languages & Frameworks > Android SDK**).
+**Settings > Languages & Frameworks > Android SDK**). Las órdenes de abajo las llaman por su ruta, con `SDK`
+definida **en cada terminal** que se abra. En Windows, con una terminal de bash (MobaXterm, Cygwin):
 
-1. Cierra el emulador si está abierto y arráncalo con el sistema escribible:
+```bash
+SDK="$(cygpath "$LOCALAPPDATA")/Android/Sdk"
+```
+
+En Linux o macOS es `SDK="$HOME/Android/Sdk"` o `SDK="$HOME/Library/Android/sdk"`, y los programas no llevan
+`.exe`.
+
+1. Cierra el emulador si está abierto y arráncalo **desde una terminal**, con el sistema escribible. No con
+   el ▷ de Device Manager, que arranca sin esa opción. La terminal se queda ocupada mientras el emulador
+   esté abierto (Ctrl+C lo cierra):
 
    ```bash
-   emulator -avd mto -writable-system
+   "$SDK/emulator/emulator.exe" -avd mto -writable-system
    ```
 
-2. Con el emulador arrancado, en otra terminal:
+2. Cuando llegue a la pantalla de inicio de Android, en **otra terminal** (con su `SDK`), comprueba que
+   `adb` lo ve (`emulator-5554   device`):
 
    ```bash
-   adb root && adb remount && adb shell "echo '10.0.2.2 auth.mto.local' >> /system/etc/hosts"
+   "$SDK/platform-tools/adb.exe" devices
    ```
 
-   Si `adb remount` pide reiniciar, `adb reboot` y se repite la orden.
-3. Para comprobarlo, abre Chrome en el emulador y entra en `http://auth.mto.local:8082`: sale Keycloak.
+3. Hazte root y deja el sistema escribible:
 
-El cambio se hace una vez por emulador, pero solo se ve arrancándolo con `-writable-system`: desde Device
-Manager arranca sin él.
+   ```bash
+   "$SDK/platform-tools/adb.exe" root
+   ```
+
+   ```bash
+   "$SDK/platform-tools/adb.exe" remount
+   ```
+
+   La primera vez `remount` no termina: dice «Now reboot your device», o se queda parado tras «Successfully
+   disabled verity» (Ctrl+C). Reinicia, espera a la pantalla de inicio y repite `root` y `remount` hasta
+   leer **«Remount succeeded»**:
+
+   ```bash
+   "$SDK/platform-tools/adb.exe" reboot
+   ```
+
+4. Añade la línea y compruébala. Si responde «Read-only file system», falta el «Remount succeeded» del
+   paso anterior:
+
+   ```bash
+   "$SDK/platform-tools/adb.exe" shell "echo '10.0.2.2 auth.mto.local' >> /system/etc/hosts"
+   ```
+
+   ```bash
+   "$SDK/platform-tools/adb.exe" shell cat /system/etc/hosts
+   ```
+
+5. Abre Chrome en el emulador y entra en `http://auth.mto.local:8082`: sale Keycloak.
+
+Los pasos 3 a 5 se hacen una vez por emulador; el 1, cada vez: el cambio solo se ve arrancándolo con
+`-writable-system`.
+
+**Si el emulador se queda colgado o en negro** y su terminal escribe errores de gráficos (`gles`,
+`glReadPix`, `glTexImage2D`), es el controlador gráfico del equipo. Se cierra (Ctrl+C en su terminal, o
+`"$SDK/platform-tools/adb.exe" emu kill`) y se arranca con gráficos por software, algo más lentos:
+
+```bash
+"$SDK/emulator/emulator.exe" -avd mto -writable-system -no-snapshot-load -gpu swiftshader_indirect
+```
 
 En un **dispositivo real** no hay fichero de hosts que tocar: su DNS (el del router, por ejemplo) tiene que
 resolver `auth.mto.local` a la IP de tu máquina, y `mto.apiBaseUrl` y `mto.fieldHost` (abajo) llevan esa IP
@@ -154,6 +224,12 @@ lleva `field-supervise`, como un jefe de equipo, entra solo en los turnos de cuy
    `docs/grpc/field-api.md` de `mto-field`.
 
 Si algo falla, la pestaña **Logcat** de Android Studio, filtrada por `com.alejandro.mtomobile`, enseña el error.
+Si la entrada acaba en «No se ha podido contactar con el servidor», el motivo (el error de red, o lo que
+respondió Keycloak) queda apuntado con la etiqueta `MtoAuth`:
+
+```bash
+"$SDK/platform-tools/adb.exe" logcat -d -s MtoAuth
+```
 
 ### Configuración
 

@@ -33,6 +33,8 @@ data class HomeUiState(
     /** Puede leer su bandeja de avisos, y cuántos tiene sin leer. */
     val inbox: Boolean = false,
     val unread: Int = 0,
+    /** Puede consultar la infraestructura (`config-read`). */
+    val infrastructure: Boolean = false,
 )
 
 @HiltViewModel
@@ -72,5 +74,6 @@ internal fun homeUiState(session: Session?, online: Boolean): HomeUiState {
         online = online,
         production = access("mto-production-api", "production"),
         maintenance = access("mto-maintenance-api", "maintenance"),
+        infrastructure = session.has("mto-configuration-api", "config-read"),
     )
 }
