@@ -25,8 +25,11 @@ servicios; aquí solo se evita ofrecer lo que va a fallar.
 ### Consultar la infraestructura
 
 Con `config-read`, Inicio ofrece **Infraestructura**. Al entrar (y cada 12 horas con red, o con «Actualizar») se
-traen los siete maestros de `mto-configuration` y se guardan en el dispositivo: después se consultan sin cobertura,
-y la pantalla dice de cuándo son.
+traen los paquetes, las estaciones y las vías de `mto-configuration`, que son pocos y se ven al momento. Lo demás
+(perfiles, seccionadores, aisladores y accesos) se **descarga por paquete, cuando se pide**: el paquete, cualquier
+vía o cualquier estación suyas ofrecen «Descargar EP…», con su avance («Descargando EP1 · 1200 de 8200»). Lo
+descargado se consulta sin cobertura, dice de cuándo es, se vuelve a traer solo al actualizar y se puede quitar
+del dispositivo.
 
 - **Buscar** por nombre, código o lo que acompaña a cada cosa (sin mayúsculas ni tildes), o recorrer vías,
   estaciones y paquetes.

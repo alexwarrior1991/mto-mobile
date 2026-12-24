@@ -68,8 +68,12 @@ data class InfraHomeUiState(
     /** Lo que casa con lo buscado; `null` sin búsqueda. */
     val results: List<InfraSummary>? = null,
     val names: InfraNames = InfraNames(),
+    /** Cómo está cada paquete en el dispositivo. */
+    val downloads: Map<Long, PackageDownload> = emptyMap(),
 ) {
-    val empty: Boolean get() = counts.values.sum() == 0
+    val empty: Boolean get() = packages.isEmpty() && stations.isEmpty() && tracks.isEmpty()
+    /** Ningún paquete descargado ni bajando: hay vías y estaciones, pero aún no sus perfiles. */
+    val nothingDownloaded: Boolean get() = downloads.values.none { it.downloaded || it.busy }
 }
 
 @OptIn(ExperimentalCoroutinesApi::class, FlowPreview::class)
@@ -90,9 +94,9 @@ class InfraHomeViewModel @Inject constructor(private val repository: Infrastruct
         combine(query, tab, ::Pair),
         lists,
         results,
-        repository.names(),
-    ) { (allowed, freshness, counts), (query, tab), (packages, stations, tracks), results, names ->
-        InfraHomeUiState(false, allowed, freshness, query, tab, counts, packages, stations, tracks, results, names)
+        combine(repository.names(), repository.downloads, ::Pair),
+    ) { (allowed, freshness, counts), (query, tab), (packages, stations, tracks), results, (names, downloads) ->
+        InfraHomeUiState(false, allowed, freshness, query, tab, counts, packages, stations, tracks, results, names, downloads)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), InfraHomeUiState())
 
     fun onQuery(text: String) {
@@ -105,6 +109,8 @@ class InfraHomeViewModel @Inject constructor(private val repository: Infrastruct
 
     fun onRefresh() = repository.refresh()
 
+    fun onDownload(packageId: Long) = repository.download(packageId)
+
     private companion object {
         const val SEARCH_PAUSE_MS = 250L
         const val MIN_QUERY = 2
@@ -116,15 +122,23 @@ data class InfraPackageUiState(
     val data: PackageData? = null,
     val stations: List<InfraSummary> = emptyList(),
     val tracks: List<InfraSummary> = emptyList(),
+    val download: PackageDownload = PackageDownload(),
+    /** Cuántos perfiles suyos hay en el dispositivo. */
+    val profiles: Int = 0,
 )
 
 @HiltViewModel
-class InfraPackageViewModel @Inject constructor(repository: InfrastructureRepository, savedStateHandle: SavedStateHandle) : ViewModel() {
+class InfraPackageViewModel @Inject constructor(private val repository: InfrastructureRepository, savedStateHandle: SavedStateHandle) : ViewModel() {
     private val id: Long = checkNotNull(savedStateHandle[ID])
     val uiState: StateFlow<InfraPackageUiState> = combine(
         repository.packageOf(id), repository.ofPackage(InfraKind.STATIONS, id), repository.ofPackage(InfraKind.TRACKS, id),
-    ) { data, stations, tracks -> InfraPackageUiState(false, data, stations, tracks) }
+        repository.downloadOf(id), repository.ofPackage(InfraKind.PROFILES, id),
+    ) { data, stations, tracks, download, profiles -> InfraPackageUiState(false, data, stations, tracks, download, profiles.size) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), InfraPackageUiState())
+
+    fun onDownload() = repository.download(id)
+
+    fun onRemove() = repository.remove(id)
 }
 
 data class InfraStationUiState(
@@ -135,10 +149,12 @@ data class InfraStationUiState(
     val insulators: List<InfraSummary> = emptyList(),
     val accessPoints: List<InfraSummary> = emptyList(),
     val names: InfraNames = InfraNames(),
+    val download: PackageDownload = PackageDownload(),
 )
 
+@OptIn(ExperimentalCoroutinesApi::class)
 @HiltViewModel
-class InfraStationViewModel @Inject constructor(repository: InfrastructureRepository, savedStateHandle: SavedStateHandle) : ViewModel() {
+class InfraStationViewModel @Inject constructor(private val repository: InfrastructureRepository, savedStateHandle: SavedStateHandle) : ViewModel() {
     private val id: Long = checkNotNull(savedStateHandle[ID])
     val uiState: StateFlow<InfraStationUiState> = combine(
         repository.station(id),
@@ -147,9 +163,14 @@ class InfraStationViewModel @Inject constructor(repository: InfrastructureReposi
             repository.ofStation(InfraKind.DISCONNECTORS, id), repository.ofStation(InfraKind.INSULATORS, id), repository.ofStation(InfraKind.ACCESS_POINTS, id), ::Triple,
         ),
         repository.names(),
-    ) { data, tracks, (disconnectors, insulators, accessPoints), names ->
-        InfraStationUiState(false, data, tracks, disconnectors, insulators, accessPoints, names)
+        repository.station(id).flatMapLatest { repository.downloadOf(it?.executionPackageId) },
+    ) { data, tracks, (disconnectors, insulators, accessPoints), names, download ->
+        InfraStationUiState(false, data, tracks, disconnectors, insulators, accessPoints, names, download)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), InfraStationUiState())
+
+    fun onDownload() {
+        uiState.value.data?.executionPackageId?.let(repository::download)
+    }
 }
 
 enum class TrackTab { PROFILES, DISCONNECTORS, INSULATORS, ACCESS_POINTS }
@@ -165,11 +186,13 @@ data class InfraTrackUiState(
     val schematic: TrackSchematic = TrackSchematic(emptyList(), emptyList(), emptyList()),
     val tab: TrackTab = TrackTab.PROFILES,
     val names: InfraNames = InfraNames(),
+    val download: PackageDownload = PackageDownload(),
 )
 
+@OptIn(ExperimentalCoroutinesApi::class)
 @HiltViewModel
 class InfraTrackViewModel @Inject constructor(
-    repository: InfrastructureRepository,
+    private val repository: InfrastructureRepository,
     savedStateHandle: SavedStateHandle,
     @param:Dispatcher(MtoDispatcher.DEFAULT) defaultDispatcher: CoroutineDispatcher,
 ) : ViewModel() {
@@ -198,9 +221,14 @@ class InfraTrackViewModel @Inject constructor(
         ) { profiles, disconnectors, insulators, accessPoints -> listOf(profiles, disconnectors, insulators, accessPoints) },
         schematic,
         tab,
-    ) { (data, stations, names), lists, schematic, tab ->
-        InfraTrackUiState(false, data, stations, lists[0], lists[1], lists[2], lists[3], schematic, tab, names)
+        repository.track(id).flatMapLatest { repository.downloadOf(it?.executionPackageId) },
+    ) { (data, stations, names), lists, schematic, tab, download ->
+        InfraTrackUiState(false, data, stations, lists[0], lists[1], lists[2], lists[3], schematic, tab, names, download)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), InfraTrackUiState())
+
+    fun onDownload() {
+        uiState.value.data?.executionPackageId?.let(repository::download)
+    }
 
     fun onTab(selected: TrackTab) {
         tab.value = selected

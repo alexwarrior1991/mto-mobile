@@ -115,6 +115,35 @@ abstract class InfraDao {
         rows.chunked(CHUNK).forEach { insert(it) }
     }
 
+    /** Una página recién llegada: lo que ya estaba se sustituye por lo nuevo. */
+    @Transaction
+    open suspend fun upsert(rows: List<InfraItemEntity>) = rows.chunked(CHUNK).forEach { insert(it) }
+
+    /**
+     * Cierra la descarga de un paquete: de lo suyo, lo que el servicio ya no ha dado ([seen] son los ids que sí)
+     * deja de estar.
+     */
+    @Transaction
+    open suspend fun dropUnseen(packageId: Long, kind: String, seen: Set<Long>) {
+        idsOfPackage(kind, packageId).filterNot(seen::contains).chunked(CHUNK).forEach { deleteIds(kind, it) }
+    }
+
+    @Query("SELECT id FROM infra_item WHERE kind = :kind AND packageId = :packageId")
+    protected abstract suspend fun idsOfPackage(kind: String, packageId: Long): List<Long>
+
+    @Query("DELETE FROM infra_item WHERE kind = :kind AND id IN (:ids)")
+    protected abstract suspend fun deleteIds(kind: String, ids: List<Long>)
+
+    @Transaction
+    open suspend fun removePackage(packageId: Long, kinds: List<String>) = deleteOfPackage(kinds, packageId)
+
+    /** Lo que quedó de un paquete que ya no está descargado (o de cuando se bajaba todo) se va. */
+    @Query("DELETE FROM infra_item WHERE kind IN (:kinds) AND (packageId IS NULL OR packageId NOT IN (:packageIds))")
+    abstract suspend fun deleteOutside(kinds: List<String>, packageIds: List<Long>)
+
+    @Query("DELETE FROM infra_item WHERE kind IN (:kinds) AND packageId = :packageId")
+    protected abstract suspend fun deleteOfPackage(kinds: List<String>, packageId: Long)
+
     @Transaction
     open suspend fun replaceTrackStations(rows: List<InfraTrackStationEntity>) {
         deleteTrackStations()

@@ -41,10 +41,13 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
@@ -57,6 +60,8 @@ import retrofit2.http.POST
 import retrofit2.http.Path
 import retrofit2.http.Query
 import java.time.Clock
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.TimeUnit
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -76,10 +81,20 @@ interface InfrastructureApi {
 
 enum class InfraSync { DONE, OFFLINE, SIGNED_OUT, NOT_ALLOWED, FAILED }
 
+/** Por dónde va la descarga de un paquete: filas traídas de las que el servicio dice que hay (cuando ya lo ha dicho). */
+data class InfraProgress(val packageId: Long, val loaded: Int, val total: Int)
+
 /**
- * Trae los siete maestros y los guarda. Solo con `config-read`. Los maestros se piden a la vez y cada uno
- * página a página; se guarda cuando han llegado todos, cada uno en su transacción, así que una pasada que se
- * queda sin respuesta a medias deja lo de antes como estaba.
+ * Trae la infraestructura y la guarda. Solo con `config-read`. Va en dos partes, porque la obra entera no cabe
+ * en una espera:
+ *
+ * - **Lo de siempre** ([sync]): paquetes, estaciones y vías. Son pocos, se piden a la vez y se guardan en cuanto
+ *   llegan: con ellos ya se puede navegar.
+ * - **Lo de cada paquete** ([download]): sus perfiles, seccionadores, aisladores y accesos, filtrados en el
+ *   servicio por `executionPackageId`. Solo los paquetes que la persona pide; [sync] vuelve a traer los que ya
+ *   tiene. Cada página se guarda según llega; un paquete solo cuenta como descargado cuando ha llegado entero.
+ *
+ * Una pasada a la vez ([Mutex]); lo que espera su turno está en [waiting].
  */
 @Singleton
 class InfrastructureSynchronizer @Inject constructor(
@@ -92,50 +107,160 @@ class InfrastructureSynchronizer @Inject constructor(
 ) {
     private val mutex = Mutex()
     private val _running = MutableStateFlow(false)
+    private val _progress = MutableStateFlow<InfraProgress?>(null)
+    private val _waiting = MutableStateFlow<Set<Long>>(emptySet())
 
-    /** Si hay una pasada en marcha: lo que la pantalla enseña como «actualizando». */
+    /** Si se está trayendo lo de siempre: lo que la pantalla enseña como «actualizando». */
     val running: StateFlow<Boolean> = _running.asStateFlow()
 
+    /** El paquete que se está descargando ahora y por dónde va. */
+    val progress: StateFlow<InfraProgress?> = _progress.asStateFlow()
+
+    /** Los paquetes pedidos que aún esperan o se están descargando. */
+    val waiting: StateFlow<Set<Long>> = _waiting.asStateFlow()
+
+    /** Lo de siempre y, detrás, los paquetes que ya estaban descargados. */
     suspend fun sync(): InfraSync = mutex.withLock {
+        val base = guarded(RESOURCE) {
+            _running.value = true
+            try {
+                val fetched = coroutineScope { BASE_KINDS.map { kind -> async { kind to allPages(kind, null) { } } }.awaitAll().toMap() }
+                BASE_KINDS.forEach { kind -> dao.replace(kind, fetched[kind].orEmpty().mapNotNull { infraRow(kind, it) }) }
+                dao.replaceTrackStations(trackStations(fetched[InfraKind.TRACKS].orEmpty()))
+            } finally {
+                _running.value = false
+            }
+        }
+        if (base != InfraSync.DONE) return base
+        val downloaded = downloadedPackages()
+        // Lo de un paquete que ya no está descargado, o lo de cuando se bajaba todo, no se queda a medias de fecha.
+        dao.deleteOutside(PACKAGE_KINDS, downloaded)
+        for (packageId in downloaded) {
+            val result = fetchPackage(packageId)
+            // Sin respuesta, los demás tampoco van a llegar: lo guardado sigue valiendo.
+            if (result == InfraSync.OFFLINE || result == InfraSync.SIGNED_OUT) return result
+        }
+        InfraSync.DONE
+    }
+
+    /** Descarga (o vuelve a traer) lo de un paquete. */
+    suspend fun download(packageId: Long): InfraSync {
+        _waiting.value += packageId
+        try {
+            return mutex.withLock { fetchPackage(packageId) }
+        } finally {
+            _waiting.value -= packageId
+        }
+    }
+
+    /** Quita del dispositivo lo de un paquete. Sus vías y estaciones se siguen viendo. */
+    suspend fun remove(packageId: Long) = mutex.withLock {
+        dao.removePackage(packageId, PACKAGE_KINDS)
+        syncStateDao.delete(packageResource(packageId))
+    }
+
+    /**
+     * Lo de un paquete, página a página y **guardando cada página según llega**: se ve crecer, y en memoria no hay
+     * más que las páginas en vuelo (un paquete son miles de perfiles con sus ménsulas). Primero los perfiles, que
+     * dicen la vía de cada poste; después lo demás, a la vez. Al terminar bien, lo que el servicio ya no dio se va.
+     */
+    private suspend fun fetchPackage(packageId: Long): InfraSync = guarded(packageResource(packageId)) {
+        val filter = JsonObject(mapOf("executionPackageId" to JsonPrimitive(packageId)))
+        val loaded = AtomicInteger()
+        val totals = ConcurrentHashMap<String, Int>()
+        val seen = PACKAGE_KINDS.associateWith { ConcurrentHashMap.newKeySet<Long>() }
+        val trackOfProfile = ConcurrentHashMap<Long, Long>()
+        _progress.value = InfraProgress(packageId, 0, 0)
+
+        suspend fun bring(kind: String) = pages(kind, filter) { content, total ->
+            var rows = content.mapNotNull { infraRow(kind, it) }
+            if (kind == InfraKind.PROFILES) rows.forEach { row -> row.trackId?.let { trackOfProfile[row.id] = it } }
+            if (kind == InfraKind.DISCONNECTORS) {
+                // Un seccionador en un poste es de la vía de su poste.
+                val poleOf = content.mapNotNull { row ->
+                    val id = (row["id"] as? JsonPrimitive)?.longOrNull
+                    val pole = (row["profileId"] as? JsonPrimitive)?.longOrNull
+                    if (id != null && pole != null) id to pole else null
+                }.toMap()
+                rows = withTrackOfPole(rows, { poleOf[it.id] }, trackOfProfile)
+            }
+            // Todas a nombre del paquete: un perfil no dice el suyo, y es por el que se guarda y se quita.
+            dao.upsert(rows.map { it.copy(packageId = packageId) })
+            seen.getValue(kind) += rows.map { it.id }
+            totals[kind] = total
+            _progress.value = InfraProgress(packageId, loaded.addAndGet(content.size), totals.values.sum())
+        }
+
+        try {
+            bring(InfraKind.PROFILES)
+            coroutineScope { PACKAGE_KINDS.filter { it != InfraKind.PROFILES }.map { kind -> async { bring(kind) } }.awaitAll() }
+            PACKAGE_KINDS.forEach { kind -> dao.dropUnseen(packageId, kind, seen.getValue(kind)) }
+        } finally {
+            _progress.value = null
+        }
+    }
+
+    /**
+     * Todas las páginas de un maestro. La primera dice cuántas hay; las demás se piden de [PARALLEL_PAGES] en
+     * [PARALLEL_PAGES], que una detrás de otra son segundos por página.
+     */
+    private suspend fun pages(kind: String, filter: JsonObject, onPage: suspend (List<JsonObject>, Int) -> Unit) {
+        val size = if (kind == InfraKind.PROFILES) PROFILE_PAGE_SIZE else PAGE_SIZE
+        val first = api.filter(kind, 0, size, filter)
+        val total = first.page.totalElements.toInt()
+        onPage(first.content, total)
+        val last = first.page.totalPages.coerceAtMost(MAX_PAGES)
+        if (last <= 1) return
+        val gate = Semaphore(PARALLEL_PAGES)
+        coroutineScope {
+            (1 until last).map { page -> async { gate.withPermit { onPage(api.filter(kind, page, size, filter).content, total) } } }.awaitAll()
+        }
+    }
+
+    /** Lo común de una pasada: quién puede, de quién son los datos, y qué se apunta cuando sale bien o mal. */
+    private suspend fun guarded(resource: String, work: suspend () -> Unit): InfraSync {
         val session = (sessions.state.value as? SessionState.SignedIn)?.session ?: return InfraSync.SIGNED_OUT
         if (!session.has(CONFIGURATION_API, "config-read")) return InfraSync.NOT_ALLOWED
-        _running.value = true
-        try {
+        return try {
             owner.claim(session.userId)
-            val fetched = coroutineScope {
-                InfraKind.ALL.map { kind -> async { kind to allPages(kind) } }.awaitAll().toMap()
-            }
-            store(fetched)
-            syncStateDao.save(SyncStateEntity(RESOURCE, lastSyncedAt = clock.millis(), lastError = null))
+            work()
+            syncStateDao.save(SyncStateEntity(resource, lastSyncedAt = clock.millis(), lastError = null))
             InfraSync.DONE
         } catch (e: CancellationException) {
             throw e
         } catch (e: ApiException) {
             when (e) {
-                is ApiException.Unreachable, is ApiException.Unanswered, is ApiException.Unavailable -> InfraSync.OFFLINE
+                is ApiException.Unreachable, is ApiException.Unanswered, is ApiException.Unavailable -> {
+                    // Que no ha llegado se dice (la pantalla no se queda esperando en silencio); de cuándo es lo guardado no cambia.
+                    syncStateDao.saveError(resource, NO_ANSWER)
+                    InfraSync.OFFLINE
+                }
                 is ApiException.SessionExpired -> InfraSync.SIGNED_OUT
                 is ApiException.Forbidden -> InfraSync.NOT_ALLOWED
-                else -> failed(e.message)
+                else -> failed(resource, e.message)
             }
         } catch (e: SerializationException) {
-            failed(e.message)
-        } finally {
-            _running.value = false
+            failed(resource, e.message)
         }
     }
 
-    private suspend fun failed(reason: String?): InfraSync {
-        // Solo el motivo: de cuándo es lo guardado no cambia.
-        syncStateDao.saveError(RESOURCE, reason ?: "error")
+    private suspend fun failed(resource: String, reason: String?): InfraSync {
+        syncStateDao.saveError(resource, reason ?: "error")
         return InfraSync.FAILED
     }
 
-    private suspend fun allPages(kind: String): List<JsonObject> {
+    private suspend fun downloadedPackages(): List<Long> = syncStateDao.statesStartingWithOnce(PACKAGE_PREFIX)
+        .filter { it.lastSyncedAt != null }.mapNotNull { it.resource.removePrefix(PACKAGE_PREFIX).toLongOrNull() }.sorted()
+
+    private suspend fun allPages(kind: String, filter: JsonObject?, onPage: (PageDto<JsonObject>) -> Unit): List<JsonObject> {
         val rows = ArrayList<JsonObject>()
         var page = 0
+        // Los perfiles pesan (cada uno con sus ménsulas): páginas más cortas, que el servicio contesta a tiempo.
+        val size = if (kind == InfraKind.PROFILES) PROFILE_PAGE_SIZE else PAGE_SIZE
         while (true) {
-            val response = api.filter(kind, page, PAGE_SIZE)
+            val response = api.filter(kind, page, size, filter ?: JsonObject(emptyMap()))
             rows += response.content
+            onPage(response)
             page++
             // Una página vacía también para: un total que cambió a media lectura no deja el bucle pidiendo sin fin.
             if (response.content.isEmpty() || page >= response.page.totalPages || page >= MAX_PAGES) break
@@ -143,32 +268,35 @@ class InfrastructureSynchronizer @Inject constructor(
         return rows
     }
 
-    private suspend fun store(fetched: Map<String, List<JsonObject>>) {
-        val profiles = fetched[InfraKind.PROFILES].orEmpty().mapNotNull { infraRow(InfraKind.PROFILES, it) }
-        val trackOfProfile = profiles.mapNotNull { row -> row.trackId?.let { row.id to it } }.toMap()
-        val profileOfDisconnector = fetched[InfraKind.DISCONNECTORS].orEmpty()
-            .mapNotNull { row -> val id = (row["id"] as? JsonPrimitive)?.longOrNull; val profile = (row["profileId"] as? JsonPrimitive)?.longOrNull; if (id != null && profile != null) id to profile else null }
-            .toMap()
-        for (kind in InfraKind.ALL) {
-            val rows = when (kind) {
-                InfraKind.PROFILES -> profiles
-                InfraKind.DISCONNECTORS -> withTrackOfPole(
-                    fetched[kind].orEmpty().mapNotNull { infraRow(kind, it) }, { profileOfDisconnector[it.id] }, trackOfProfile,
-                )
-                else -> fetched[kind].orEmpty().mapNotNull { infraRow(kind, it) }
-            }
-            dao.replace(kind, rows)
-        }
-        dao.replaceTrackStations(trackStations(fetched[InfraKind.TRACKS].orEmpty()))
-    }
-
     companion object {
         const val RESOURCE = "infrastructure"
+        const val PACKAGE_PREFIX = "infrastructure:package:"
         const val CONFIGURATION_API = "mto-configuration-api"
+        /** Lo que dice el estado cuando el servicio no contestó: la pantalla lo traduce. */
+        const val NO_ANSWER = "NO_ANSWER"
         const val PAGE_SIZE = 500
-        /** Un tope a lo que se pide de un maestro: 100.000 filas. Por encima, la consulta sin cobertura no es para un móvil. */
-        const val MAX_PAGES = 200
+        const val PROFILE_PAGE_SIZE = 100
+        const val PARALLEL_PAGES = 4
+        /** Un tope a lo que se pide de un maestro. */
+        const val MAX_PAGES = 1000
+        /** Lo de siempre, y lo que se trae paquete a paquete. */
+        val BASE_KINDS = listOf(InfraKind.PACKAGES, InfraKind.STATIONS, InfraKind.TRACKS)
+        val PACKAGE_KINDS = listOf(InfraKind.PROFILES, InfraKind.DISCONNECTORS, InfraKind.INSULATORS, InfraKind.ACCESS_POINTS)
+
+        fun packageResource(packageId: Long) = PACKAGE_PREFIX + packageId
     }
+}
+
+/** Cómo está un paquete en el dispositivo. */
+data class PackageDownload(
+    /** Cuándo se trajo entero por última vez; `null`, no está descargado. */
+    val syncedAt: Long? = null,
+    val error: String? = null,
+    /** Pedido y aún sin terminar (esperando su turno o bajando). */
+    val busy: Boolean = false,
+    val progress: InfraProgress? = null,
+) {
+    val downloaded: Boolean get() = syncedAt != null
 }
 
 /** De cuándo es lo que hay en el dispositivo, y si se está trayendo ahora. */
@@ -195,6 +323,28 @@ class InfrastructureRepository @Inject constructor(
     fun refresh() {
         scope.launch { synchronizer.sync() }
     }
+
+    /** Descarga lo de un paquete. En el ámbito de la aplicación: salir de la pantalla no la corta. */
+    fun download(packageId: Long) {
+        scope.launch { synchronizer.download(packageId) }
+    }
+
+    fun remove(packageId: Long) {
+        scope.launch { synchronizer.remove(packageId) }
+    }
+
+    /** Cómo está cada paquete en el dispositivo: descargado y de cuándo, bajando y por dónde va, o con su fallo. */
+    val downloads: Flow<Map<Long, PackageDownload>> = combine(
+        syncStateDao.statesStartingWith(InfrastructureSynchronizer.PACKAGE_PREFIX), synchronizer.waiting, synchronizer.progress,
+    ) { states, waiting, progress ->
+        val stored = states.mapNotNull { state -> state.resource.removePrefix(InfrastructureSynchronizer.PACKAGE_PREFIX).toLongOrNull()?.let { it to state } }.toMap()
+        (stored.keys + waiting).associateWith { id ->
+            PackageDownload(stored[id]?.lastSyncedAt, stored[id]?.lastError, id in waiting || progress?.packageId == id, progress?.takeIf { it.packageId == id })
+        }
+    }
+
+    /** Cómo está un paquete; sin paquete (una vía que no dice el suyo), como no descargado. */
+    fun downloadOf(packageId: Long?): Flow<PackageDownload> = downloads.map { it[packageId] ?: PackageDownload() }
 
     fun byKind(kind: String): Flow<List<InfraSummary>> = dao.byKind(kind)
     fun ofPackage(kind: String, packageId: Long): Flow<List<InfraSummary>> = dao.ofPackage(kind, packageId)

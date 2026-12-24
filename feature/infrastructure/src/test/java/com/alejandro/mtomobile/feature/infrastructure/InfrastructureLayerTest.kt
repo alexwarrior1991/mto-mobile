@@ -71,27 +71,40 @@ class InfrastructureLayerTest {
     }
 
     @Test
-    fun theSevenMastersAreBroughtPageByPageAndCanBeBrowsedOnTheDevice() = runBlocking {
+    fun theBaseComesAtOnceAndAPackageIsDownloadedWhenAsked() = runBlocking {
         val sync = synchronizer()
         assertEquals(InfraSync.DONE, sync.sync())
 
-        // Cada maestro se pidió a su ruta, y los perfiles, que vienen en dos páginas, las dos.
-        assertEquals(InfraKind.ALL.toSet(), service.requests.map { it.first }.toSet())
-        assertEquals(listOf(0, 1), service.requests.filter { it.first == InfraKind.PROFILES }.map { it.second }.sorted())
-        assertEquals(mapOf(InfraKind.PACKAGES to 1, InfraKind.STATIONS to 2, InfraKind.TRACKS to 2, InfraKind.PROFILES to 3,
-            InfraKind.DISCONNECTORS to 2, InfraKind.INSULATORS to 1, InfraKind.ACCESS_POINTS to 1), repository.counts().first())
-
-        // Una vía es de varias estaciones, y una estación tiene las suyas.
+        // Lo de siempre (paquetes, estaciones, vías) y nada más: los perfiles no se piden hasta que se pide su paquete.
+        assertEquals(InfrastructureSynchronizer.BASE_KINDS.toSet(), service.requests.map { it.first }.toSet())
+        assertEquals(mapOf(InfraKind.PACKAGES to 1, InfraKind.STATIONS to 2, InfraKind.TRACKS to 2), repository.counts().first())
         assertEquals(listOf("VIA 1", "VIA 2"), repository.tracksOfStation(10).first().map { it.name })
         assertEquals(listOf("VIA 1"), repository.tracksOfStation(11).first().map { it.name })
         assertEquals(listOf("MOM", "NET"), repository.stationsOfTrack(100).first().map { it.name })
         assertEquals(listOf("MOM", "NET"), repository.ofPackage(InfraKind.STATIONS, 1).first().map { it.name })
+        assertFalse(repository.downloadOf(1).first().downloaded)
+
+        // Se pide el paquete: lo suyo se filtra en el servicio por su id, y los perfiles, página a página.
+        service.requests.clear()
+        assertEquals(InfraSync.DONE, sync.download(1))
+        assertEquals(InfrastructureSynchronizer.PACKAGE_KINDS.toSet(), service.requests.map { it.first }.toSet())
+        assertTrue(service.filters.all { it.contains("\"executionPackageId\":1") })
+        assertEquals(listOf(0, 1), service.requests.filter { it.first == InfraKind.PROFILES }.map { it.second }.sorted())
+        assertEquals(100, service.sizes.getValue(InfraKind.PROFILES))
+        assertEquals(mapOf(InfraKind.PACKAGES to 1, InfraKind.STATIONS to 2, InfraKind.TRACKS to 2, InfraKind.PROFILES to 3,
+            InfraKind.DISCONNECTORS to 2, InfraKind.INSULATORS to 1, InfraKind.ACCESS_POINTS to 1), repository.counts().first())
+        val download = repository.downloadOf(1).first()
+        assertEquals(now.toEpochMilli(), download.syncedAt)
+        assertFalse(download.busy)
+        assertNull(sync.progress.value)
 
         // Los perfiles de una vía salen en su orden físico, no en el de llegada, con lo principal para su lista.
         val profiles = repository.ofTrack(InfraKind.PROFILES, 100).first()
         assertEquals(listOf("P-001", "P-002", "P-003"), profiles.map { it.name })
         assertEquals("HEB200 · C1 / C2", profiles[1].detail)
         assertEquals("17+525", formatKp(profiles[0].kp))
+        // Todo lo de un paquete queda a su nombre, también lo que no dice el suyo.
+        assertEquals(3, repository.ofPackage(InfraKind.PROFILES, 1).first().size)
 
         // Un seccionador en un poste es de la vía de su poste; el que dice la suya, de esa.
         assertEquals(listOf("SEC-A", "SEC-B"), repository.ofTrack(InfraKind.DISCONNECTORS, 100).first().map { it.name })
@@ -109,11 +122,18 @@ class InfrastructureLayerTest {
 
         // Lo que se guarda dice de cuándo es.
         assertEquals(now.toEpochMilli(), repository.syncState.first()!!.lastSyncedAt)
+
+        // Otro paquete, sin nada suyo, no toca lo del primero.
+        assertEquals(InfraSync.DONE, sync.download(2))
+        assertEquals(3, repository.ofPackage(InfraKind.PROFILES, 1).first().size)
+        assertTrue(repository.downloadOf(2).first().downloaded)
     }
 
     @Test
     fun theSearchIgnoresCaseAndAccentsAndTreatsWildcardsAsText() = runBlocking {
-        synchronizer().sync()
+        val sync = synchronizer()
+        sync.sync()
+        sync.download(1)
         // Por nombre o por lo que lo acompaña (el nombre completo de una estación), sin mayúsculas ni tildes.
         assertEquals(listOf("MOM"), repository.search("modiin mérkaz").first().map { it.name })
         // Lo que empieza por lo escrito, primero; detrás, lo que lo contiene (el seccionador de ese poste).
@@ -125,24 +145,48 @@ class InfrastructureLayerTest {
     }
 
     @Test
-    fun withoutCoverageWhatWasStoredStaysAndWithoutThePermissionNothingIsAsked() = runBlocking {
+    fun whatWasDownloadedStaysWithoutCoverageIsRefreshedWithItAndCanBeRemoved() = runBlocking {
         val sync = synchronizer()
         sync.sync()
-        // El servicio deja de contestar a media pasada: lo de antes sigue entero, y sigue siendo de entonces.
+        sync.download(1)
+
+        // El servicio deja de contestar a media descarga: lo de antes sigue, sigue siendo de entonces, y se dice que falló.
         service.failing = InfraKind.DISCONNECTORS
-        service.rows[InfraKind.TRACKS] = emptyList()
+        assertEquals(InfraSync.OFFLINE, sync.download(1))
+        assertEquals(3, repository.ofTrack(InfraKind.PROFILES, 100).first().size)
+        assertEquals(2, repository.ofTrack(InfraKind.DISCONNECTORS, 100).first().size)
+        val failed = repository.downloadOf(1).first()
+        assertEquals(now.toEpochMilli(), failed.syncedAt)
+        assertEquals(InfrastructureSynchronizer.NO_ANSWER, failed.error)
+
+        // Sin cobertura para lo de siempre, tampoco se toca nada.
+        service.failing = InfraKind.TRACKS
         assertEquals(InfraSync.OFFLINE, sync.sync())
         assertEquals(2, repository.byKind(InfraKind.TRACKS).first().size)
-        assertNull(repository.syncState.first()!!.lastError)
 
-        // Con cobertura, lo que el servicio ya no da deja de verse.
+        // Con cobertura, actualizar vuelve a traer los paquetes descargados: lo que el servicio ya no da deja de verse.
         service.failing = null
+        service.rows[InfraKind.PROFILES] = service.rows.getValue(InfraKind.PROFILES).filterNot { it.contains("P-003") }
+        service.requests.clear()
         assertEquals(InfraSync.DONE, sync.sync())
-        assertTrue(repository.byKind(InfraKind.TRACKS).first().isEmpty())
-        assertTrue(repository.tracksOfStation(10).first().isEmpty())
+        assertEquals(listOf("P-001", "P-002"), repository.ofTrack(InfraKind.PROFILES, 100).first().map { it.name })
+        assertNull(repository.downloadOf(1).first().error)
+        assertTrue(service.requests.any { it.first == InfraKind.PROFILES })
+
+        // Quitar un paquete se lleva lo suyo; sus vías y estaciones se siguen viendo, y actualizar ya no lo pide.
+        sync.remove(1)
+        assertTrue(repository.ofTrack(InfraKind.PROFILES, 100).first().isEmpty())
+        assertTrue(repository.ofTrack(InfraKind.DISCONNECTORS, 100).first().isEmpty())
+        assertEquals(2, repository.byKind(InfraKind.TRACKS).first().size)
+        assertFalse(repository.downloadOf(1).first().downloaded)
+        service.requests.clear()
+        sync.sync()
+        assertTrue(service.requests.none { it.first in InfrastructureSynchronizer.PACKAGE_KINDS })
 
         val before = server.requestCount
-        assertEquals(InfraSync.NOT_ALLOWED, synchronizer(allowed = false).sync())
+        val denied = synchronizer(allowed = false)
+        assertEquals(InfraSync.NOT_ALLOWED, denied.sync())
+        assertEquals(InfraSync.NOT_ALLOWED, denied.download(1))
         assertEquals(before, server.requestCount)
         assertFalse(repository.allowed.first())
     }
@@ -259,6 +303,8 @@ class InfrastructureLayerTest {
     /** mto-configuration simulado: sus siete `/filter`, con claves de más y los perfiles en dos páginas y desordenados. */
     private class Service : Dispatcher() {
         val requests = CopyOnWriteArrayList<Pair<String, Int>>()
+        val filters = CopyOnWriteArrayList<String>()
+        val sizes = ConcurrentHashMap<String, Int>()
         @Volatile var failing: String? = null
         val rows = ConcurrentHashMap(
             mapOf(
@@ -301,7 +347,12 @@ class InfrastructureLayerTest {
             if (kind == failing) return json(503, """{"status":503}""")
             val page = request.url.queryParameter("page")!!.toInt()
             requests += kind to page
-            val all = rows[kind].orEmpty()
+            sizes[kind] = request.url.queryParameter("size")!!.toInt()
+            val body = request.body?.utf8().orEmpty()
+            // Lo de un paquete se pide con su id: todo lo del ejemplo es del paquete 1.
+            val ofPackage = Regex("\"executionPackageId\":(\\d+)").find(body)?.groupValues?.get(1)?.toLong()
+            if (kind in InfrastructureSynchronizer.PACKAGE_KINDS) filters += body
+            val all = if (ofPackage != null && ofPackage != 1L) emptyList() else rows[kind].orEmpty()
             // Los perfiles, de dos en dos, para que haya una segunda página que pedir.
             val size = if (kind == InfraKind.PROFILES) 2 else 500
             val content = all.drop(page * size).take(size)
