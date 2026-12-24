@@ -225,8 +225,10 @@ class FieldLayerTest {
 
         // El token caduca bajo el stream: se pide otro y se reanuda, sin perder el sitio.
         val tokens = service.tokens.seen.size
+        val joins = service.joins.size
         service.cut(FakeFieldRefusals.refusal(Status.UNAUTHENTICATED, "TOKEN_EXPIRED"))
-        await { service.tokens.seen.size > tokens && link.state.value == FieldLinkState.Live }
+        // «En vivo» tiene que ser del stream nuevo (su `Join` llegó), no lo que quedaba dicho del que murió.
+        await { service.tokens.seen.size > tokens && service.joins.size > joins && link.state.value == FieldLinkState.Live }
         assertFalse(service.tokens.seen.last() == service.tokens.seen[tokens - 1])
 
         // Otro stream del mismo dispositivo lo sustituye: no se pelea por el sitio.
@@ -337,13 +339,15 @@ class FieldLayerTest {
                         message.hasJoin() -> {
                             joins += message.join
                             val applied = stored.maxOfOrNull { it.sequence } ?: 0
-                            send(
-                                FieldCommand.newBuilder().setWelcome(
-                                    Welcome.newBuilder().setPossessionId("po-1").setServerTime(stamp(now.plusSeconds(5))).setEndsAt(stamp(now.plusSeconds(3600))).setLastAppliedSequence(applied),
-                                ).build(),
-                            )
-                            // Lo posterior a lo que el dispositivo dice tener, en orden; después, lo nuevo.
+                            // El `Welcome`, lo posterior a lo que el dispositivo dice tener, en orden, y después lo nuevo:
+                            // todo por la misma cola, y el stream ya es el vivo antes de que el `Welcome` salga. Si no,
+                            // el dispositivo podía verse «en vivo» antes de que al simulado se le pudiera cortar ese stream.
                             synchronized(this@FakeField) {
+                                out.trySend(
+                                    FieldCommand.newBuilder().setWelcome(
+                                        Welcome.newBuilder().setPossessionId("po-1").setServerTime(stamp(now.plusSeconds(5))).setEndsAt(stamp(now.plusSeconds(3600))).setLastAppliedSequence(applied),
+                                    ).build(),
+                                )
                                 log.filter { it.sequence > message.join.lastCommandSequence }.forEach { out.trySend(it) }
                                 live = out
                             }

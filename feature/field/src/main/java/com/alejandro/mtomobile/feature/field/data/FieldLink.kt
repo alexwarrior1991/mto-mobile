@@ -227,6 +227,8 @@ class FieldLink @Inject constructor(
                             // El token caducó bajo el stream (o al abrirlo): otro, y a reanudar. Si ni el nuevo vale, se acabó.
                             if (++unauthenticated > MAX_UNAUTHENTICATED) return stop(FieldStop.SIGNED_OUT)
                             rejected = token
+                            // Mientras se pide otro token no hay stream: no se dice «en vivo» de uno que ya murió.
+                            _state.value = FieldLinkState.Waiting(FieldWait.CONNECTING)
                             delay(timings.retryMin)
                         }
                         status.code == Status.Code.PERMISSION_DENIED -> return stop(
