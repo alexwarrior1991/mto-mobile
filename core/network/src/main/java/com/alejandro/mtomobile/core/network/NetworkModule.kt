@@ -35,7 +35,7 @@ object NetworkModule {
     @ApiHttpClient
     fun apiHttpClient(errors: ApiErrorInterceptor, correlation: CorrelationIdInterceptor, bearer: BearerInterceptor): OkHttpClient =
         OkHttpClient.Builder()
-            .connectTimeout(Duration.ofSeconds(5))
+            .connectTimeout(Duration.ofSeconds(10))
             .callTimeout(Duration.ofSeconds(20))
             .addInterceptor(errors)
             .addInterceptor(correlation)
