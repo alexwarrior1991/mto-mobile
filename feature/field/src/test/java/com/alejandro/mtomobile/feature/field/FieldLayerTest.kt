@@ -2,13 +2,22 @@ package com.alejandro.mtomobile.feature.field
 
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
+import com.alejandro.mtofield.grpc.v1.ClosePossessionRequest
+import com.alejandro.mtofield.grpc.v1.CommandState
 import com.alejandro.mtofield.grpc.v1.EvacuateNow
 import com.alejandro.mtofield.grpc.v1.EventResult
 import com.alejandro.mtofield.grpc.v1.FieldCommand
 import com.alejandro.mtofield.grpc.v1.FieldServiceGrpcKt
+import com.alejandro.mtofield.grpc.v1.IssueCommandRequest
+import com.alejandro.mtofield.grpc.v1.IssueCommandResponse
 import com.alejandro.mtofield.grpc.v1.Join
+import com.alejandro.mtofield.grpc.v1.OpenPossessionRequest
+import com.alejandro.mtofield.grpc.v1.Possession
+import com.alejandro.mtofield.grpc.v1.PossessionBoard
 import com.alejandro.mtofield.grpc.v1.SupervisorMessage
 import com.alejandro.mtofield.grpc.v1.TeamMessage
+import com.alejandro.mtofield.grpc.v1.TeamState
+import com.alejandro.mtofield.grpc.v1.WatchPossessionBoardRequest
 import com.alejandro.mtofield.grpc.v1.Welcome
 import com.alejandro.mtofield.grpc.v1.WindowChanged
 import com.alejandro.mtomobile.core.auth.SessionManager
@@ -20,6 +29,9 @@ import com.alejandro.mtomobile.core.auth.store.TokenStore
 import com.alejandro.mtomobile.core.database.FieldCommandEntity
 import com.alejandro.mtomobile.core.database.MtoDatabase
 import com.alejandro.mtomobile.feature.field.data.FieldAlerts
+import com.alejandro.mtomobile.feature.field.data.FieldAnswer
+import com.alejandro.mtomobile.feature.field.data.FieldBoardEnd
+import com.alejandro.mtomobile.feature.field.data.FieldBoardState
 import com.alejandro.mtomobile.feature.field.data.FieldChannelFactory
 import com.alejandro.mtomobile.feature.field.data.FieldDeviceInfo
 import com.alejandro.mtomobile.feature.field.data.FieldKinds
@@ -27,6 +39,7 @@ import com.alejandro.mtomobile.feature.field.data.FieldLink
 import com.alejandro.mtomobile.feature.field.data.FieldLinkState
 import com.alejandro.mtomobile.feature.field.data.FieldPresence
 import com.alejandro.mtomobile.feature.field.data.FieldStop
+import com.alejandro.mtomobile.feature.field.data.FieldSupervisor
 import com.alejandro.mtomobile.feature.field.data.FieldTimings
 import com.alejandro.mtomobile.feature.field.data.FieldWait
 import com.google.protobuf.Timestamp
@@ -46,6 +59,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -62,6 +76,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import java.time.Clock
+import java.time.ZoneId
 import java.time.Instant
 import java.time.ZoneOffset
 import java.util.Base64
@@ -88,6 +103,14 @@ class FieldLayerTest {
     private var tokenSerial = 0
     private lateinit var database: MtoDatabase
     private lateinit var link: FieldLink
+    private lateinit var supervisor: FieldSupervisor
+    /** El reloj del responsable se mueve: una orden que no llega caduca. */
+    private val supervisorClock = object : Clock() {
+        @Volatile var at: Instant = now
+        override fun getZone(): ZoneId = ZoneOffset.UTC
+        override fun withZone(zone: ZoneId?): Clock = this
+        override fun instant(): Instant = at
+    }
 
     @Before
     fun start() {
@@ -95,14 +118,17 @@ class FieldLayerTest {
         database = Room.inMemoryDatabaseBuilder(ApplicationProvider.getApplicationContext(), MtoDatabase::class.java).allowMainThreadQueries().build()
         val sessions = SessionManager(Oidc(), Store(token()), clock, scope)
         runBlocking { sessions.accessToken() }
+        val timings = FieldTimings(heartbeat = 40, retryMin = 20, retryMax = 60, possessionRetry = 40, unaryTimeout = 3_000, orderRetry = 20, orderTtl = 120_000)
+        val channels = FieldChannelFactory { InProcessChannelBuilder.forName(name).directExecutor().build() }
+        supervisor = FieldSupervisor(database, channels, sessions, supervisorClock, timings, scope)
         link = FieldLink(
-            database, FieldChannelFactory { InProcessChannelBuilder.forName(name).directExecutor().build() }, sessions, clock,
+            database, channels, sessions, clock,
             FieldAlerts { alerts += it },
             object : FieldPresence {
                 override fun onJoined() { presence += "joined" }
                 override fun onLeft() { presence += "left" }
             },
-            FieldDeviceInfo { 87 }, FieldTimings(heartbeat = 40, retryMin = 20, retryMax = 60, possessionRetry = 40), scope,
+            FieldDeviceInfo { 87 }, timings, scope,
         )
     }
 
@@ -252,7 +278,169 @@ class FieldLayerTest {
     }
 
     @Test
+    fun theSupervisorOpensThePossessionGivesItsOrdersOnceWatchesTheBoardAndClosesIt() = runBlocking {
+        // Sin corte conocido no hay nada que ordenar ni que cerrar.
+        supervisor.message("s-1", "nadie lo oye")
+        assertTrue(database.fieldDao().outgoing("s-1").first().isEmpty())
+        assertEquals(FieldAnswer.Refused(FieldLink.POSSESSION_NOT_OPEN), supervisor.close("s-1"))
+
+        // Abre el corte del turno: el servicio dice cuál es y cuándo acaba, y queda en el dispositivo.
+        assertEquals(FieldAnswer.Done, supervisor.open("s-1", "SH-000001"))
+        assertEquals(listOf("s-1"), service.opened.single().shiftIdsList)
+        assertFalse(service.opened.single().hasEndsAt())
+        assertEquals("po-1" to now.plusSeconds(3600).toEpochMilli(), database.fieldDao().sessionOnce("s-1")!!.let { it.possessionId to it.endsAt })
+        // Abrirlo otra vez es un no del servicio, con su motivo.
+        assertEquals(FieldLink.SHIFT_ALREADY_IN_OPEN_POSSESSION, (supervisor.open("s-1", "SH-000001") as FieldAnswer.Refused).reason)
+
+        // Un dispositivo del equipo está dentro.
+        link.join("s-1", "SH-000001")
+        await { link.state.value == FieldLinkState.Live }
+
+        // Un mensaje: sale con quien lo da, recortado, y el equipo lo oye.
+        supervisor.message("s-1", "  Tren de trabajos en la via 2 ")
+        await { sent().singleOrNull()?.state == FieldKinds.APPLIED }
+        val message = service.issued.single()
+        assertEquals(Triple("po-1", "luis.gil", "Tren de trabajos en la via 2"), Triple(message.possessionId, message.supervisorMessage.author, message.supervisorMessage.text))
+        await { alerts.size == 1 }
+
+        // El desalojo, con la respuesta perdida: se repite con la misma clave y el servicio lo da una sola vez.
+        service.loseAnswers = true
+        supervisor.evacuate("s-1", "Tormenta electrica", now.plusSeconds(600).toEpochMilli())
+        await { service.issued.count { it.hasEvacuateNow() } >= 2 }
+        assertEquals(FieldKinds.PENDING, sent().first().state)
+        service.loseAnswers = false
+        await { sent().first().state == FieldKinds.APPLIED }
+        val evacuations = service.issued.filter { it.hasEvacuateNow() }
+        assertEquals(1, evacuations.map { it.idempotencyKey }.toSet().size)
+        assertEquals("Tormenta electrica" to now.plusSeconds(600).epochSecond, evacuations.first().evacuateNow.let { it.reason to it.clearBy.seconds })
+        await { alerts.size == 2 }
+        assertEquals(1, database.fieldDao().commands("s-1").first().count { it.kind == FieldKinds.EVACUATE })
+
+        // El cambio de ventana: quien lo da ve el final nuevo.
+        supervisor.changeWindow("s-1", now.plusSeconds(1800).toEpochMilli())
+        await { sent().first().state == FieldKinds.APPLIED && sent().size == 3 }
+        assertEquals(now.plusSeconds(1800).epochSecond, service.issued.last().windowChanged.endsAt.seconds)
+        assertEquals(now.plusSeconds(1800).toEpochMilli(), database.fieldDao().sessionOnce("s-1")!!.endsAt)
+
+        // El tablero: quién está, dónde, y quién falta por acusar. Un corte de red deja el último a la vista y vuelve solo.
+        val boards = MutableStateFlow(FieldBoardState())
+        val watching = launch { supervisor.board("s-1", "po-1").collect { boards.value = it } }
+        service.board.value = PossessionBoard.newBuilder().setVersion(1).setEndsAt(stamp(now.plusSeconds(1800)))
+            .addTeams(TeamState.newBuilder().setShiftId("s-1").setTeamCode("A").setLiveness(TeamState.Liveness.CONNECTED).setKp("34.271").setBatteryPct(87).setLastSeen(stamp(now)))
+            .addCommands(CommandState.newBuilder().setCommandId("c-2").setKind("EVACUATE_NOW").setIssuedAt(stamp(now)).addPending("A").addSentTo("A")).build()
+        await { boards.value.live && boards.value.board?.version == 1L }
+        val board = boards.value.board!!
+        assertEquals(listOf("A", "CONNECTED", "34.271", "87", "false"), board.teams.single().let { listOf(it.teamCode, it.liveness, it.kp, it.batteryPct.toString(), it.clearOfTrack.toString()) })
+        assertEquals(listOf("A") to emptyList<String>(), board.commands.single().let { it.pending to it.ackedBy })
+        assertFalse(board.allClear)
+        assertTrue(service.tokens.seen.all { it.startsWith("Bearer ") })
+        service.boardCut.value++
+        await { !boards.value.live && boards.value.board?.version == 1L }
+        service.board.value = service.board.value!!.toBuilder().setVersion(2).setAllClear(true).build()
+        await { boards.value.live && boards.value.board?.version == 2L }
+
+        // Una orden que no llega al servicio no sale sola pasado su plazo: queda a la vista, sin emitir, y se quita.
+        service.unaryDown = true
+        val before = service.issued.size
+        supervisor.message("s-1", "Llega tarde")
+        await { sent().first().state == FieldKinds.PENDING }
+        supervisorClock.at = now.plusSeconds(180)
+        await { sent().first().let { it.state == FieldKinds.REJECTED && it.reason == FieldSupervisor.EXPIRED } }
+        service.unaryDown = false
+        supervisor.flush()
+        assertEquals(before, service.issued.size)
+        // Sin respuesta al cerrar: no se sabe, y el corte sigue siendo el del turno.
+        service.unaryDown = true
+        assertEquals(FieldAnswer.NoAnswer, supervisor.close("s-1"))
+        service.unaryDown = false
+        supervisor.discard(sent().first().key)
+        assertEquals(3, sent().size)
+        // Una emitida no se quita.
+        supervisor.discard(sent().first().key)
+        assertEquals(3, sent().size)
+
+        // Cerrar con un equipo en la vía: el servicio dice quién; a la fuerza, con su motivo.
+        service.pendingTeams = "A, B"
+        assertEquals(FieldAnswer.Refused(FieldLink.POSSESSION_NOT_ALL_CLEAR, "A, B"), supervisor.close("s-1"))
+        assertEquals(FieldAnswer.Done, supervisor.close("s-1", force = true, reason = " Equipo A sin cobertura, confirmado por radio "))
+        assertEquals(Triple("po-1", true, "Equipo A sin cobertura, confirmado por radio"), service.closed.last().let { Triple(it.possessionId, it.force, it.reason) })
+        // El corte deja de ser el del turno, el tablero se acaba y el equipo sale.
+        await { boards.value.ended == FieldBoardEnd.CLOSED }
+        await { link.state.value == FieldLinkState.Stopped(FieldStop.POSSESSION_CLOSED) }
+        assertNull(database.fieldDao().sessionOnce("s-1")!!.possessionId)
+        assertEquals(0L, database.fieldDao().sessionOnce("s-1")!!.lastCommandSequence)
+        watching.cancel()
+    }
+
+    @Test
+    fun aCloseWhoseAnswerWasLostIsDoneAndTheBoardOfSomeoneNotAllowedEnds() = runBlocking {
+        assertEquals(FieldAnswer.Done, supervisor.open("s-1", "SH-000001", endsAt = now.plusSeconds(7200).toEpochMilli()))
+        assertEquals(now.plusSeconds(7200).epochSecond, service.opened.single().endsAt.seconds)
+        // El servicio cerró, pero la respuesta no llegó: repetirlo es «ya no está abierto», que es estar cerrado.
+        service.loseAnswers = true
+        assertEquals(FieldAnswer.NoAnswer, supervisor.close("s-1"))
+        service.loseAnswers = false
+        assertEquals("po-1", database.fieldDao().sessionOnce("s-1")!!.possessionId)
+        assertEquals(FieldAnswer.Done, supervisor.close("s-1"))
+        assertNull(database.fieldDao().sessionOnce("s-1")!!.possessionId)
+
+        // Sin permiso para el tablero, se dice y no se insiste; un token caducado se renueva.
+        service.boardRefusal = StatusException(Status.PERMISSION_DENIED)
+        assertEquals(FieldBoardEnd.NOT_ALLOWED, supervisor.board("s-1", "po-9").first { it.ended != null }.ended)
+        service.boardRefusal = null
+        service.unaryRefusals += FakeFieldRefusals.refusal(Status.UNAUTHENTICATED, "TOKEN_EXPIRED")
+        val tokens = service.tokens.seen.size
+        assertEquals(FieldAnswer.Done, supervisor.open("s-1", "SH-000001"))
+        assertEquals(2, service.tokens.seen.size - tokens)
+        assertFalse(service.tokens.seen.last() == service.tokens.seen[tokens])
+        // Lo que el servicio rechaza de una orden queda con su motivo, y no para a la siguiente.
+        service.unaryRefusals += FakeFieldRefusals.refusal(Status.FAILED_PRECONDITION, FieldLink.POSSESSION_NOT_OPEN)
+        supervisor.message("s-1", "uno")
+        supervisor.message("s-1", "dos")
+        await { sent().none { it.state == FieldKinds.PENDING } && sent().size == 2 }
+        assertEquals(listOf("dos" to FieldKinds.APPLIED, "uno" to FieldKinds.REJECTED), sent().map { it.text to it.state })
+        assertEquals(FieldLink.POSSESSION_NOT_OPEN, sent().last().reason)
+    }
+
+    @Test
+    fun theVehicleAndTheTrackOfTheDeviceTravelInTheChannelAndARefusedVehicleIsSaid() = runBlocking {
+        link.join("s-1", "SH-000001")
+        await { link.state.value == FieldLinkState.Live }
+        // Sin vehículo elegido no se dice ninguno, y la vía es la única del turno.
+        assertEquals("", service.joins.single().vehicleId)
+        await { service.heartbeats().isNotEmpty() }
+        assertEquals(0L, service.heartbeats().first().heartbeat.trackId)
+
+        // El vehículo viaja en el `Join`: elegirlo es volver a entrar. La vía, en cada latido.
+        link.travelIn("s-1", "v-1", 7)
+        await { service.joins.last().vehicleId == "v-1" && link.state.value == FieldLinkState.Live }
+        await { service.heartbeats().last().heartbeat.trackId == 7L }
+        // Cambiar solo de vía no reabre el canal.
+        val joins = service.joins.size
+        link.travelIn("s-1", "v-1", 8)
+        await { service.heartbeats().last().heartbeat.trackId == 8L }
+        assertEquals(joins, service.joins.size)
+
+        // Un vehículo que no es del turno: el servicio lo dice, se deja de mandar y queda dicho.
+        service.strangers += "v-9"
+        link.travelIn("s-1", "v-9", 8)
+        await { database.fieldDao().sessionOnce("s-1")!!.vehicleRefused }
+        assertNull(database.fieldDao().sessionOnce("s-1")!!.vehicleId)
+        // Elegir otro borra el aviso.
+        link.travelIn("s-1", "v-1", 8)
+        await { service.joins.last().vehicleId == "v-1" }
+        assertFalse(database.fieldDao().sessionOnce("s-1")!!.vehicleRefused)
+    }
+
+    @Test
     fun theCountdownAndTheReasonOfAClosureAreRead() {
+        // La hora que escribe el responsable es la próxima vez que el reloj la marque.
+        val zone = ZoneOffset.UTC
+        assertEquals(Instant.parse("2026-12-22T23:40:00Z"), com.alejandro.mtomobile.feature.field.ui.parseClockTime(" 23:40 ", now, zone))
+        assertEquals(Instant.parse("2026-12-23T05:05:00Z"), com.alejandro.mtomobile.feature.field.ui.parseClockTime("505", now, zone))
+        assertEquals(Instant.parse("2026-12-23T22:00:00Z"), com.alejandro.mtomobile.feature.field.ui.parseClockTime("22.00", now, zone))
+        assertNull(com.alejandro.mtomobile.feature.field.ui.parseClockTime("25:00", now, zone))
+        assertNull(com.alejandro.mtomobile.feature.field.ui.parseClockTime("pronto", now, zone))
         assertEquals("1:05:09", com.alejandro.mtomobile.feature.field.ui.formatDuration(java.time.Duration.ofSeconds(3909)))
         assertEquals("5:09", com.alejandro.mtomobile.feature.field.ui.formatDuration(java.time.Duration.ofSeconds(309)))
         assertEquals("0:00", com.alejandro.mtomobile.feature.field.ui.formatDuration(java.time.Duration.ofSeconds(-5)))
@@ -268,6 +456,8 @@ class FieldLayerTest {
     private suspend fun await(condition: suspend () -> Boolean) = withTimeout(10_000) {
         while (!condition()) delay(10)
     }
+
+    private suspend fun sent() = database.fieldDao().outgoing("s-1").first()
 
     private fun stamp(at: Instant): Timestamp = Timestamp.newBuilder().setSeconds(at.epochSecond).build()
 
@@ -308,6 +498,77 @@ class FieldLayerTest {
 
         fun heartbeats() = received.filter { it.hasHeartbeat() }
 
+        // ---- lo del responsable
+        val opened = CopyOnWriteArrayList<OpenPossessionRequest>()
+        val closed = CopyOnWriteArrayList<ClosePossessionRequest>()
+        val issued = CopyOnWriteArrayList<IssueCommandRequest>()
+        private val byKey = java.util.concurrent.ConcurrentHashMap<String, IssueCommandResponse>()
+        val board = MutableStateFlow<PossessionBoard?>(null)
+        val boardCut = MutableStateFlow(0)
+        /** Vehículos que no son del turno. */
+        val strangers = CopyOnWriteArrayList<String>()
+        val unaryRefusals = java.util.concurrent.ConcurrentLinkedQueue<StatusException>()
+        @Volatile var boardRefusal: StatusException? = null
+        @Volatile var unaryDown = false
+        /** El servicio hace lo pedido y la respuesta se pierde. */
+        @Volatile var loseAnswers = false
+        @Volatile var pendingTeams = ""
+        @Volatile private var open = false
+
+        private fun unary() {
+            if (unaryDown) throw StatusException(Status.UNAVAILABLE)
+            unaryRefusals.poll()?.let { throw it }
+        }
+
+        override suspend fun openPossession(request: OpenPossessionRequest): Possession {
+            unary()
+            if (open) throw FakeFieldRefusals.refusal(Status.FAILED_PRECONDITION, FieldLink.SHIFT_ALREADY_IN_OPEN_POSSESSION)
+            opened += request
+            open = true
+            return Possession.newBuilder().setId("po-1").setCode("PO-000001").addAllShiftIds(request.shiftIdsList)
+                .setEndsAt(if (request.hasEndsAt()) request.endsAt else stamp(now.plusSeconds(3600))).build()
+        }
+
+        override suspend fun closePossession(request: ClosePossessionRequest): Possession {
+            unary()
+            if (!open) throw FakeFieldRefusals.refusal(Status.FAILED_PRECONDITION, FieldLink.POSSESSION_NOT_OPEN)
+            if (pendingTeams.isNotEmpty() && !request.force) {
+                throw FakeFieldRefusals.refusal(Status.FAILED_PRECONDITION, FieldLink.POSSESSION_NOT_ALL_CLEAR, "Possession po-1 still has teams on the track: $pendingTeams")
+            }
+            closed += request
+            open = false
+            close()
+            if (loseAnswers) throw StatusException(Status.UNAVAILABLE)
+            return Possession.newBuilder().setId(request.possessionId).build()
+        }
+
+        override suspend fun issueCommand(request: IssueCommandRequest): IssueCommandResponse {
+            unary()
+            issued += request
+            // La clave de idempotencia: lo ya emitido se devuelve, no se emite otra vez.
+            val response = byKey.getOrPut(request.idempotencyKey) {
+                val id = issue(requiresAck = request.hasEvacuateNow()) {
+                    when {
+                        request.hasEvacuateNow() -> setEvacuateNow(request.evacuateNow)
+                        request.hasWindowChanged() -> setWindowChanged(request.windowChanged)
+                        else -> setSupervisorMessage(request.supervisorMessage)
+                    }
+                }
+                IssueCommandResponse.newBuilder().setCommandId(id).build()
+            }
+            if (loseAnswers) throw StatusException(Status.UNAVAILABLE)
+            return response
+        }
+
+        override fun watchPossessionBoard(request: WatchPossessionBoardRequest): Flow<PossessionBoard> = channelFlow {
+            boardRefusal?.let { throw it }
+            val cuts = boardCut.value
+            launch { boardCut.first { it != cuts }.let { close(StatusException(Status.UNAVAILABLE)) } }
+            // Se cierra sin error cuando el corte se cierra.
+            launch { while (open) delay(10); close() }
+            board.collect { it?.let { board -> send(board) } }
+        }
+
         /** Los eventos guardados, sin repetidos: lo que el servicio de verdad tendría. */
         fun events(): List<TeamMessage> = stored.toList()
 
@@ -338,6 +599,9 @@ class FieldLayerTest {
                     when {
                         message.hasJoin() -> {
                             joins += message.join
+                            if (message.join.vehicleId in strangers) {
+                                issue { setEventResult(EventResult.newBuilder().setSequence(0).setOutcome(EventResult.Outcome.REJECTED).setReason("VEHICLE_NOT_IN_SHIFT: not a vehicle of the shift")) }
+                            }
                             val applied = stored.maxOfOrNull { it.sequence } ?: 0
                             // El `Welcome`, lo posterior a lo que el dispositivo dice tener, en orden, y después lo nuevo:
                             // todo por la misma cola, y el stream ya es el vivo antes de que el `Welcome` salga. Si no,
@@ -373,10 +637,10 @@ class FieldLayerTest {
 
     /** Un cierre con su motivo como lo manda el real: dentro de los detalles binarios del estado. */
     private object FakeFieldRefusals {
-        fun refusal(status: Status, reason: String): StatusException {
+        fun refusal(status: Status, reason: String, description: String = "Join refused"): StatusException {
             val trailers = Metadata()
             trailers.put(Metadata.Key.of("grpc-status-details-bin", Metadata.BINARY_BYTE_MARSHALLER), ("\u0008\u0007\u0012\u0003msg\u001a" + "type.googleapis.com/google.rpc.ErrorInfo" + reason + "mto-field").toByteArray(Charsets.ISO_8859_1))
-            return StatusException(status.withDescription("Join refused"), trailers)
+            return StatusException(status.withDescription(description), trailers)
         }
     }
 

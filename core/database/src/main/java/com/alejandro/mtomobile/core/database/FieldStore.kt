@@ -1,5 +1,6 @@
 package com.alejandro.mtomobile.core.database
 
+import androidx.room.ColumnInfo
 import androidx.room.Dao
 import androidx.room.Entity
 import androidx.room.Index
@@ -36,6 +37,32 @@ data class FieldSessionEntity(
     val lastCommandSequence: Long = 0,
     /** El equipo dijo que está fuera de la vía. */
     val clearOfTrack: Boolean = false,
+    /** El vehículo del turno en el que va el dispositivo (id de mto-resources): con él, su kp es la posición del vehículo. */
+    val vehicleId: String? = null,
+    /** La vía en la que está (id de mto-configuration). Sin ella, la única del turno. */
+    val trackId: Long? = null,
+    /** El servicio dijo que ese vehículo no es de este turno: se dice una vez, y se elige otro. */
+    @ColumnInfo(defaultValue = "0") val vehicleRefused: Boolean = false,
+)
+
+/**
+ * Una orden que el supervisor da desde este dispositivo: un mensaje, un cambio de ventana o el desalojo. Su
+ * clave es su clave de idempotencia: nace con la orden y viaja en cada intento, así que repetirla no la duplica.
+ */
+@Entity(tableName = "field_outgoing", indices = [Index("shiftId")])
+data class FieldOutgoingEntity(
+    @PrimaryKey val key: String,
+    val shiftId: String,
+    val possessionId: String,
+    /** `EVACUATE`, `MESSAGE`, `WINDOW`. */
+    val kind: String,
+    val text: String?,
+    /** En un desalojo, para cuándo hay que estar fuera; en un cambio de ventana, el nuevo final. */
+    val deadline: Long?,
+    val createdAt: Long,
+    /** `PENDING` (aún no ha llegado al servicio), `APPLIED` (emitida), `REJECTED`. */
+    val state: String = "PENDING",
+    val reason: String? = null,
 )
 
 /** Una orden recibida: un desalojo, un mensaje del supervisor o un cambio de ventana. */
@@ -143,4 +170,23 @@ abstract class FieldDao {
 
     @Query("SELECT COUNT(*) FROM field_event WHERE state = 'PENDING'")
     abstract fun pendingEventCount(): Flow<Int>
+
+    /** El corte de un turno se cerró: el siguiente es otro, con su propia numeración de órdenes. */
+    @Query("UPDATE field_session SET possessionId = NULL, lastCommandSequence = 0, clearOfTrack = 0, endsAt = NULL WHERE shiftId = :shiftId")
+    abstract suspend fun forgetPossession(shiftId: String)
+
+    @Insert abstract suspend fun insertOutgoing(order: FieldOutgoingEntity)
+
+    @Query("SELECT * FROM field_outgoing WHERE shiftId = :shiftId ORDER BY createdAt DESC, rowid DESC")
+    abstract fun outgoing(shiftId: String): Flow<List<FieldOutgoingEntity>>
+
+    /** Lo que falta por emitir, en el orden en que se dio. */
+    @Query("SELECT * FROM field_outgoing WHERE state = 'PENDING' ORDER BY createdAt, rowid")
+    abstract suspend fun pendingOutgoing(): List<FieldOutgoingEntity>
+
+    @Query("UPDATE field_outgoing SET state = :state, reason = :reason WHERE `key` = :key")
+    abstract suspend fun resolveOutgoing(key: String, state: String, reason: String?)
+
+    @Query("DELETE FROM field_outgoing WHERE `key` = :key AND state != 'APPLIED'")
+    abstract suspend fun discardOutgoing(key: String)
 }

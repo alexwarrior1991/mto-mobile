@@ -50,7 +50,18 @@ fun interface FieldChannelFactory {
 }
 
 /** Los tiempos del enlace. El latido, cada 10 s: el servidor da a un equipo por callado a los 30 y por desconectado a los 60. */
-data class FieldTimings(val heartbeat: Long = 10_000, val retryMin: Long = 1_000, val retryMax: Long = 15_000, val possessionRetry: Long = 15_000)
+data class FieldTimings(
+    val heartbeat: Long = 10_000,
+    val retryMin: Long = 1_000,
+    val retryMax: Long = 15_000,
+    val possessionRetry: Long = 15_000,
+    /** Lo que espera una llamada del supervisor (abrir, cerrar, una orden) antes de darla por no contestada. */
+    val unaryTimeout: Long = 10_000,
+    /** Cada cuánto se reintenta una orden del supervisor que no llegó. */
+    val orderRetry: Long = 2_000,
+    /** Lo que vive una orden sin emitir: pasado esto no sale sola, porque un desalojo que llega tarde es otra orden. */
+    val orderTtl: Long = 120_000,
+)
 
 /** Lo que el dispositivo cuenta de sí en cada latido. */
 fun interface FieldDeviceInfo {
@@ -92,6 +103,10 @@ object FieldKinds {
     const val REJECTED = "REJECTED"
 }
 
+/** El token en la cabecera de una llamada a mto-field. */
+internal fun fieldHeaders(token: String): Metadata =
+    Metadata().apply { put(Metadata.Key.of("authorization", Metadata.ASCII_STRING_MARSHALLER), "Bearer $token") }
+
 /**
  * El canal en vivo del dispositivo con el supervisor del corte (`TeamChannel` de mto-field): un stream para toda
  * la noche, por el que suben los latidos, los acuses y el «fuera de vía», y bajan las órdenes.
@@ -104,6 +119,9 @@ object FieldKinds {
  * - **Un corte de red no es el final**: se reintenta solo, con espera creciente. Solo paran que el corte se cierre
  *   o un no del servicio (otro equipo, el dispositivo es de otra persona, otro stream del mismo dispositivo).
  * - **Un stream muere con su token**: `UNAUTHENTICATED` es pedir otro token y volver a entrar.
+ * - **Las tareas no pasan por aquí**: se inician y se completan por la API de mto-maintenance, con su checklist y
+ *   su material, que este canal no lleva. Por eso tampoco hace falta `SyncBufferedEvents`: los acuses y el «fuera
+ *   de vía» que quedaron sin subir el servicio los admite en el canal vivo, en cualquier orden.
  */
 @Singleton
 class FieldLink @Inject constructor(
@@ -144,6 +162,21 @@ class FieldLink @Inject constructor(
         if (job?.isActive == true) return@withLock
         val active = dao.activeSession().first() ?: return@withLock
         start(active.shiftId)
+    }
+
+    /**
+     * En qué vehículo del turno va el dispositivo y en qué vía está. El vehículo viaja en el `Join`, así que
+     * cambiarlo con el canal abierto es volver a entrar; la vía viaja en cada latido.
+     */
+    suspend fun travelIn(shiftId: String, vehicleId: String?, trackId: Long?) = lifecycle.withLock {
+        val session = dao.sessionOnce(shiftId) ?: return@withLock
+        val vehicle = vehicleId?.takeIf(String::isNotBlank)
+        if (session.vehicleId == vehicle && session.trackId == trackId) return@withLock
+        dao.saveSession(session.copy(vehicleId = vehicle, trackId = trackId, vehicleRefused = false))
+        if (session.vehicleId != vehicle && session.active && job?.isActive == true) {
+            job?.cancelAndJoin()
+            start(shiftId)
+        }
     }
 
     /** Sale del corte por decisión de la persona. Lo guardado se queda: puede volver a entrar. */
@@ -208,7 +241,7 @@ class FieldLink @Inject constructor(
                         wait = (wait * 2).coerceAtMost(timings.retryMax)
                         continue
                     }
-                    AccessToken.SignedOut -> return stop(FieldStop.SIGNED_OUT)
+                    AccessToken.SignedOut -> return stop(shiftId, FieldStop.SIGNED_OUT)
                 }
                 try {
                     stream(channel, shiftId, token) {
@@ -216,7 +249,7 @@ class FieldLink @Inject constructor(
                         unauthenticated = 0
                     }
                     // El servicio cerró el stream sin error: el corte se cerró.
-                    return stop(FieldStop.POSSESSION_CLOSED)
+                    return stop(shiftId, FieldStop.POSSESSION_CLOSED)
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
@@ -225,24 +258,24 @@ class FieldLink @Inject constructor(
                     when {
                         status.code == Status.Code.UNAUTHENTICATED -> {
                             // El token caducó bajo el stream (o al abrirlo): otro, y a reanudar. Si ni el nuevo vale, se acabó.
-                            if (++unauthenticated > MAX_UNAUTHENTICATED) return stop(FieldStop.SIGNED_OUT)
+                            if (++unauthenticated > MAX_UNAUTHENTICATED) return stop(shiftId, FieldStop.SIGNED_OUT)
                             rejected = token
                             // Mientras se pide otro token no hay stream: no se dice «en vivo» de uno que ya murió.
                             _state.value = FieldLinkState.Waiting(FieldWait.CONNECTING)
                             delay(timings.retryMin)
                         }
-                        status.code == Status.Code.PERMISSION_DENIED -> return stop(
+                        status.code == Status.Code.PERMISSION_DENIED -> return stop(shiftId, 
                             when (reason) {
                                 TEAM_NOT_ALLOWED -> FieldStop.TEAM_NOT_ALLOWED
                                 DEVICE_NOT_YOURS -> FieldStop.DEVICE_NOT_YOURS
                                 else -> FieldStop.NOT_ALLOWED
                             },
                         )
-                        status.code == Status.Code.ABORTED -> return stop(FieldStop.SUPERSEDED)
+                        status.code == Status.Code.ABORTED -> return stop(shiftId, FieldStop.SUPERSEDED)
                         status.code == Status.Code.FAILED_PRECONDITION -> {
                             // El turno no está en un corte abierto. Si ya se estuvo dentro, es que se cerró; si no, aún no lo han abierto.
                             val wasIn = dao.sessionOnce(shiftId)?.possessionId != null
-                            if (wasIn || reason != SHIFT_NOT_IN_OPEN_POSSESSION) return stop(FieldStop.POSSESSION_CLOSED)
+                            if (wasIn || reason != SHIFT_NOT_IN_OPEN_POSSESSION) return stop(shiftId, FieldStop.POSSESSION_CLOSED)
                             _state.value = FieldLinkState.Waiting(FieldWait.NO_POSSESSION)
                             delay(timings.possessionRetry)
                         }
@@ -259,8 +292,10 @@ class FieldLink @Inject constructor(
         }
     }
 
-    private suspend fun stop(why: FieldStop) {
+    private suspend fun stop(shiftId: String, why: FieldStop) {
         dao.deactivateSessions()
+        // Un corte cerrado no vuelve: si el turno entra en otro, es otro corte, con su numeración de órdenes desde el principio.
+        if (why == FieldStop.POSSESSION_CLOSED) dao.forgetPossession(shiftId)
         _state.value = FieldLinkState.Stopped(why)
         presence.onLeft()
     }
@@ -271,14 +306,21 @@ class FieldLink @Inject constructor(
         val session = dao.sessionOnce(shiftId) ?: return@coroutineScope
         val outgoing = Channel<TeamMessage>(Channel.UNLIMITED)
         outgoing.send(
-            message(deviceId, 0, clock.millis()).setJoin(Join.newBuilder().setShiftId(shiftId).setLastCommandSequence(session.lastCommandSequence)).build(),
+            message(deviceId, 0, clock.millis()).setJoin(
+                Join.newBuilder().setShiftId(shiftId).setLastCommandSequence(session.lastCommandSequence).setVehicleId(session.vehicleId.orEmpty()),
+            ).build(),
         )
         val welcomed = CompletableDeferred<Unit>()
         val sender = launch {
             welcomed.await()
             launch {
                 while (true) {
-                    outgoing.send(message(deviceId, 0, clock.millis()).setHeartbeat(Heartbeat.newBuilder().setKp(kp.value).setBatteryPct(device.batteryPct())).build())
+                    // La vía se lee en cada latido: la persona puede cambiarla sin volver a entrar. Sin ella, 0: la única del turno.
+                    val trackId = dao.sessionOnce(shiftId)?.trackId ?: 0L
+                    outgoing.send(
+                        message(deviceId, 0, clock.millis())
+                            .setHeartbeat(Heartbeat.newBuilder().setKp(kp.value).setBatteryPct(device.batteryPct()).setTrackId(trackId)).build(),
+                    )
                     delay(timings.heartbeat)
                 }
             }
@@ -288,7 +330,7 @@ class FieldLink @Inject constructor(
                 events.filter { sent.add(it.sequence) }.forEach { outgoing.send(it.toMessage(deviceId)) }
             }
         }
-        val headers = Metadata().apply { put(AUTHORIZATION, "Bearer $token") }
+        val headers = fieldHeaders(token)
         FieldServiceGrpcKt.FieldServiceCoroutineStub(channel).teamChannel(outgoing.consumeAsFlow(), headers).collect { command ->
             apply(shiftId, command)?.let(alerts::onCommand)
             if (command.hasWelcome()) {
@@ -330,6 +372,10 @@ class FieldLink @Inject constructor(
         }
         if (command.hasEventResult()) {
             val result = command.eventResult
+            // El vehículo dicho en el `Join` no es de este turno: el servicio lo dice con un resultado sin evento (secuencia 0).
+            if (result.sequence == 0L && result.outcome == EventResult.Outcome.REJECTED && VEHICLE_NOT_IN_SHIFT in result.reason) {
+                next = next.copy(vehicleId = null, vehicleRefused = true)
+            }
             when (result.outcome) {
                 EventResult.Outcome.APPLIED -> dao.resolveEvent(result.sequence, FieldKinds.APPLIED, null)
                 EventResult.Outcome.REJECTED -> dao.resolveEvent(result.sequence, FieldKinds.REJECTED, result.reason.takeIf(String::isNotEmpty))
@@ -362,13 +408,25 @@ class FieldLink @Inject constructor(
     private fun Timestamp.millis(): Long? = if (seconds == 0L && nanos == 0) null else seconds * 1000 + nanos / 1_000_000
 
     companion object {
-        private val AUTHORIZATION: Metadata.Key<String> = Metadata.Key.of("authorization", Metadata.ASCII_STRING_MARSHALLER)
         private val DETAILS: Metadata.Key<ByteArray> = Metadata.Key.of("grpc-status-details-bin", Metadata.BINARY_BYTE_MARSHALLER)
         private const val MAX_UNAUTHENTICATED = 3
         const val TEAM_NOT_ALLOWED = "TEAM_NOT_ALLOWED"
         const val DEVICE_NOT_YOURS = "DEVICE_NOT_YOURS"
         const val SHIFT_NOT_IN_OPEN_POSSESSION = "SHIFT_NOT_IN_OPEN_POSSESSION"
-        private val REASONS = listOf(TEAM_NOT_ALLOWED, DEVICE_NOT_YOURS, SHIFT_NOT_IN_OPEN_POSSESSION, "POSSESSION_CLOSED", "POSSESSION_NOT_OPEN", "TOKEN_EXPIRED", "SUPERSEDED")
+        const val VEHICLE_NOT_IN_SHIFT = "VEHICLE_NOT_IN_SHIFT"
+        const val SHIFT_ALREADY_IN_OPEN_POSSESSION = "SHIFT_ALREADY_IN_OPEN_POSSESSION"
+        const val POSSESSION_NOT_ALL_CLEAR = "POSSESSION_NOT_ALL_CLEAR"
+        const val POSSESSION_NOT_OPEN = "POSSESSION_NOT_OPEN"
+        const val POSSESSION_NOT_FOUND = "POSSESSION_NOT_FOUND"
+        const val SHIFT_NOT_WORKABLE = "SHIFT_NOT_WORKABLE"
+        const val INVALID_POSSESSION_REQUEST = "INVALID_POSSESSION_REQUEST"
+        const val MAINTENANCE_REJECTED = "MAINTENANCE_REJECTED"
+        const val MAINTENANCE_UNAVAILABLE = "MAINTENANCE_UNAVAILABLE"
+        private val REASONS = listOf(
+            TEAM_NOT_ALLOWED, DEVICE_NOT_YOURS, SHIFT_NOT_IN_OPEN_POSSESSION, SHIFT_ALREADY_IN_OPEN_POSSESSION, POSSESSION_NOT_ALL_CLEAR,
+            "POSSESSION_CLOSED", POSSESSION_NOT_OPEN, POSSESSION_NOT_FOUND, SHIFT_NOT_WORKABLE, INVALID_POSSESSION_REQUEST, MAINTENANCE_REJECTED,
+            MAINTENANCE_UNAVAILABLE, "TOKEN_EXPIRED", "SUPERSEDED",
+        )
 
         /**
          * El motivo de un cierre (`google.rpc.ErrorInfo.reason`). Viaja en los detalles del estado, que con los
