@@ -295,6 +295,16 @@ interface SyncStateDao {
     @Query("SELECT * FROM sync_state WHERE resource = :resource")
     fun state(resource: String): Flow<SyncStateEntity?>
 
+    /** Los estados cuya clave empieza por [prefix]: lo descargado de cada paquete de infraestructura. */
+    @Query("SELECT * FROM sync_state WHERE resource LIKE :prefix || '%'")
+    fun statesStartingWith(prefix: String): Flow<List<SyncStateEntity>>
+
+    @Query("SELECT * FROM sync_state WHERE resource LIKE :prefix || '%'")
+    suspend fun statesStartingWithOnce(prefix: String): List<SyncStateEntity>
+
+    @Query("DELETE FROM sync_state WHERE resource = :resource")
+    suspend fun delete(resource: String)
+
     @Upsert
     suspend fun save(state: SyncStateEntity)
 

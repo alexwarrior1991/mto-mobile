@@ -87,6 +87,32 @@ class InfrastructureScreensTest {
     }
 
     @Test
+    fun aPackageThatIsNotOnTheDeviceIsOfferedAndItsDownloadSaysHowFarItIs() {
+        var asked = 0
+        val bare = trackState().copy(profiles = emptyList(), schematic = TrackSchematic(emptyList(), emptyList(), emptyList()), download = PackageDownload())
+        show("track-not-downloaded-phone") { InfraTrackContent(bare, onOpen = open, onDownload = { asked++ }) }
+        compose.onNodeWithText("Download EP1").assertIsDisplayed().performClick()
+        assertEquals(1, asked)
+    }
+
+    @Test
+    fun aDownloadInCourseSaysHowFarItIsAndADownloadedPackageSaysSinceWhen() {
+        val downloading = PackageDownload(busy = true, progress = InfraProgress(1, 1200, 8200))
+        show("downloading-phone") { PackageDownloadCard("EP1", downloading, onDownload = {}) }
+        compose.onNodeWithText("Downloading EP1 · 1200 of 8200").assertIsDisplayed()
+    }
+
+    @Test
+    fun aDownloadThatFailedSaysWhyAndADownloadedPackageCanBeRemoved() {
+        var removed = 0
+        val stored = PackageDownload(syncedAt = System.currentTimeMillis() - 3_600_000, error = InfrastructureSynchronizer.NO_ANSWER)
+        show("downloaded-phone") { PackageDownloadCard("EP1", stored, onDownload = {}, onRemove = { removed++ }) }
+        compose.onNodeWithText("The last download failed: the service did not answer").assertIsDisplayed()
+        compose.onNodeWithText("Remove from device").performClick()
+        assertEquals(1, removed)
+    }
+
+    @Test
     fun aProfileShowsItsSectionAndAllItsData() {
         show("profile-phone") { InfraProfileContent(profileState(), onOpen = open) }
         compose.onNodeWithContentDescription("Drawing of the section at the pole, to scale").assertIsDisplayed()
@@ -169,7 +195,7 @@ class InfrastructureScreensTest {
             profiles = profiles().map { summary(InfraKind.PROFILES, it.id, it.profileId!!, "HEB200 · C1", kp = it.kp, trackId = 100) },
             disconnectors = listOf(summary(InfraKind.DISCONNECTORS, 200, "SEC-A", "SurgeA · P-2", kp = "17900", stationId = 10)),
             insulators = listOf(summary(InfraKind.INSULATORS, 300, "AS-1", "IN_TRACK", kp = "17925", stationId = 10)),
-            schematic = schematic, names = names,
+            schematic = schematic, names = names, download = PackageDownload(syncedAt = System.currentTimeMillis()),
         )
     }
 

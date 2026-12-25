@@ -217,9 +217,23 @@ añade su `:feature:<módulo>`.
   admite una actividad, `WorkElement.admits`; dónde se ancla la catenaria; a qué tramos aplica una actividad de
   tendido; un parte por equipo, fecha y turno), porque sin cobertura no se le puede preguntar. Decide el servicio:
   una regla nueva allí se copia aquí, y lo que aun así no valga vuelve rechazado con su motivo.
-- **La infraestructura es de consulta y vive entera en el dispositivo** (`InfrastructureSynchronizer`, con
-  `config-read`): los siete maestros se piden a su `/filter` página a página, a la vez, y **solo se guardan cuando
-  han llegado todos** (una pasada a medias no deja media infraestructura). Cada fila de `infra_item` lleva lo que
+- **La infraestructura es de consulta, y se baja lo que se pide** (`InfrastructureSynchronizer`, con
+  `config-read`). Va en dos partes, porque la obra entera no cabe en una espera ni en la memoria de un móvil:
+  - **Lo de siempre** (`sync`): paquetes, estaciones y vías. Son pocos y se guardan en cuanto llegan: con ellos ya
+    se navega. Se traen al entrar, cada 12 horas con red y con «Actualizar».
+  - **Lo de cada paquete** (`download`): sus perfiles, seccionadores, aisladores y accesos, filtrados **en el
+    servicio** por `executionPackageId`. Solo los paquetes que la persona pide (desde el paquete, una vía o una
+    estación suyas); `sync` vuelve a traer los ya descargados, y «Quitar del dispositivo» se lleva lo suyo.
+  - **Cada página se guarda según llega** (`dao.upsert`), de cuatro en cuatro (`Semaphore`) y los perfiles de 100
+    en 100: en memoria solo están las páginas en vuelo, y la pantalla dice por dónde va (`InfraProgress`). Antes
+    se guardaba todo al final: tardaba minutos sin enseñar nada y el proceso se quedaba sin memoria. Un paquete
+    solo cuenta como descargado (`sync_state` `infrastructure:package:<id>`) cuando ha llegado entero, y entonces
+    lo suyo que el servicio ya no dio se va (`dropUnseen`). Todo lo de un paquete se guarda a su nombre
+    (`packageId`), también un perfil, que no dice el suyo.
+  - **Sin respuesta se dice** (`NO_ANSWER` en el estado): lo guardado sigue valiendo, pero la persona pidió algo y
+    no se queda esperando en silencio.
+
+  Cada fila de `infra_item` lleva lo que
   pide una lista (nombre, detalle, vía, estación, paquete, KP, orden) y el JSON del maestro tal como llegó, que es
   de donde sale su ficha: una clave nueva del servicio no cambia el esquema. Un seccionador en un poste se guarda
   con la vía y el KP de su poste. No hay cola de salida: aquí no se escribe nada.
@@ -251,8 +265,9 @@ con su clave, y lo rechazado con su motivo), `MaintenanceLayerTest` (lo mismo co
 simulado, que como el de verdad no repite un inicio ni un completado), `FieldLayerTest` (el stub de verdad contra
 un `mto-field` simulado en proceso: órdenes, acuses, cortes de red, reanudación y cada cierre), `InboxLayerTest`
 (la bandeja: lo nuevo suena una vez, lo leído sin cobertura sube después), `InfrastructureLayerTest` (la
-infraestructura contra un `mto-configuration` simulado: lo que queda en el dispositivo, la búsqueda, una pasada a
-medias que no borra nada, y las cuentas de la sección y del esquema), `InfrastructureScreensTest` (la excepción
+infraestructura contra un `mto-configuration` simulado: lo de siempre al momento, un paquete cuando se pide y
+filtrado por su id, lo que queda en el dispositivo, la búsqueda, una descarga a medias que no borra nada, quitar
+un paquete, y las cuentas de la sección y del esquema), `InfrastructureScreensTest` (la excepción
 planeada: sus pantallas compuestas y pintadas de verdad con Robolectric a tamaño de teléfono y de tableta; con
 `MTO_SCREENSHOTS=<carpeta>` deja una imagen de cada una) y `ViewLayerTest` (lo que
 deciden los ViewModel). Todo corre en JVM; las corrutinas, con `runTest` y su planificador. Lo que necesita un dispositivo (el Keystore, la

@@ -197,6 +197,61 @@ private fun FreshnessBar(freshness: InfraFreshness) {
     MtoStatusBar(if (freshness.error != null && !freshness.running) stringResource(R.string.infra_sync_failed, text) else text, warn = freshness.error != null && !freshness.running)
 }
 
+/**
+ * Lo de un paquete (perfiles, seccionadores, aisladores y accesos) se baja cuando la persona lo pide: aquí se ve
+ * si está, de cuándo es o por dónde va, y se pide.
+ */
+@Composable
+internal fun PackageDownloadCard(name: String, download: PackageDownload, onDownload: () -> Unit, modifier: Modifier = Modifier, onRemove: (() -> Unit)? = null) {
+    OutlinedCard(modifier.fillMaxWidth()) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            val progress = download.progress
+            when {
+                download.busy -> {
+                    Text(
+                        if (progress != null && progress.total > 0) stringResource(R.string.infra_download_progress, name, progress.loaded, progress.total)
+                        else stringResource(R.string.infra_download_waiting, name),
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                    if (progress != null && progress.total > 0) {
+                        LinearProgressIndicator(progress = { (progress.loaded.toFloat() / progress.total).coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth())
+                    } else {
+                        LinearProgressIndicator(Modifier.fillMaxWidth())
+                    }
+                }
+                download.syncedAt != null -> {
+                    Text(
+                        stringResource(R.string.infra_download_done, name, DateUtils.getRelativeTimeSpanString(download.syncedAt, System.currentTimeMillis(), DateUtils.MINUTE_IN_MILLIS).toString()),
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(onClick = onDownload) { Text(stringResource(R.string.infra_download_again)) }
+                        if (onRemove != null) TextButton(onClick = onRemove) { Text(stringResource(R.string.infra_download_remove)) }
+                    }
+                }
+                else -> {
+                    Text(stringResource(R.string.infra_download_missing, name), style = MaterialTheme.typography.bodyMedium)
+                    Button(onClick = onDownload) { Text(stringResource(R.string.infra_download, name)) }
+                }
+            }
+            if (!download.busy && download.error != null) {
+                Text(
+                    stringResource(R.string.infra_download_failed, if (download.error == InfrastructureSynchronizer.NO_ANSWER) stringResource(R.string.infra_no_answer) else download.error),
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error,
+                )
+            }
+        }
+    }
+}
+
+/** Cómo está un paquete, en una línea, para su tarjeta de la lista. */
+@Composable
+private fun downloadLabel(download: PackageDownload?): String = when {
+    download?.busy == true -> download.progress?.takeIf { it.total > 0 }?.let { stringResource(R.string.infra_download_short_progress, it.loaded, it.total) } ?: stringResource(R.string.infra_download_short_busy)
+    download?.downloaded == true -> stringResource(R.string.infra_download_short_done)
+    else -> stringResource(R.string.infra_download_short_missing)
+}
+
 /* La entrada: buscar, o recorrer paquetes, estaciones y vías. */
 
 @Composable
@@ -211,7 +266,7 @@ fun InfrastructureScreen(onBack: () -> Unit, onOpen: OpenInfra, viewModel: Infra
             }
         },
     ) { padding ->
-        InfrastructureContent(state, viewModel::onQuery, viewModel::onTab, viewModel::onRefresh, onOpen, Modifier.padding(padding))
+        InfrastructureContent(state, viewModel::onQuery, viewModel::onTab, viewModel::onRefresh, onOpen, Modifier.padding(padding), viewModel::onDownload)
     }
 }
 
@@ -223,6 +278,7 @@ internal fun InfrastructureContent(
     onRefresh: () -> Unit = {},
     onOpen: OpenInfra = { _, _ -> },
     modifier: Modifier = Modifier,
+    onDownload: (Long) -> Unit = {},
 ) {
     Column(modifier.fillMaxSize()) {
         if (state.loading) return@Column
@@ -257,6 +313,15 @@ internal fun InfrastructureContent(
             Triple(InfraTab.STATIONS, R.string.infra_tab_stations, state.stations),
             Triple(InfraTab.PACKAGES, R.string.infra_tab_packages, state.packages),
         )
+        if (state.nothingDownloaded) {
+            // Con un solo paquete no hay nada que elegir: se ofrece directamente.
+            val only = state.packages.singleOrNull()
+            if (only != null) {
+                PackageDownloadCard(only.name, PackageDownload(), { onDownload(only.id) }, Modifier.padding(horizontal = 16.dp))
+            } else {
+                Text(stringResource(R.string.infra_download_hint), Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.bodySmall)
+            }
+        }
         PrimaryScrollableTabRow(selectedTabIndex = tabs.indexOfFirst { it.first == state.tab }.coerceAtLeast(0), edgePadding = 8.dp) {
             tabs.forEach { (tab, title, rows) ->
                 Tab(selected = state.tab == tab, onClick = { onTab(tab) }, text = { Text("${stringResource(title)} (${rows.size})") })
@@ -264,7 +329,9 @@ internal fun InfrastructureContent(
         }
         val rows = tabs.first { it.first == state.tab }.third
         LazyVerticalGrid(GridCells.Adaptive(CARD_MIN_WIDTH), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            items(rows, key = { it.id }) { row -> ItemCard(row, onOpen, meta = state.names.packageOf(row.packageId)) }
+            items(rows, key = { it.id }) { row ->
+                ItemCard(row, onOpen, meta = if (row.kind == InfraKind.PACKAGES) downloadLabel(state.downloads[row.id]) else state.names.packageOf(row.packageId))
+            }
         }
     }
 }
@@ -290,9 +357,11 @@ fun InfraPackageScreen(onBack: () -> Unit, onOpen: OpenInfra, viewModel: InfraPa
                         stringResource(R.string.infra_field_end) to data.endDate,
                         stringResource(R.string.infra_field_length) to data.length?.let { "$it m" },
                         stringResource(R.string.infra_field_enabled) to yesNo(data.enabled),
+                        stringResource(R.string.infra_tab_profiles) to if (state.download.downloaded) "${state.profiles}" else null,
                     ),
                 )
             }
+            full { PackageDownloadCard(data.name.orEmpty(), state.download, viewModel::onDownload, onRemove = viewModel::onRemove) }
             section(R.string.infra_tab_stations, state.stations.size)
             items(state.stations, key = { "s${it.id}" }) { ItemCard(it, onOpen) }
             section(R.string.infra_tab_tracks, state.tracks.size)
@@ -324,6 +393,9 @@ fun InfraStationScreen(onBack: () -> Unit, onOpen: OpenInfra, viewModel: InfraSt
                     ),
                 )
             }
+            if (data.executionPackageId != null && (!state.download.downloaded || state.download.busy)) {
+                full { PackageDownloadCard(state.names.packageOf(data.executionPackageId).orEmpty(), state.download, viewModel::onDownload) }
+            }
             section(R.string.infra_tab_tracks, state.tracks.size)
             items(state.tracks, key = { "t${it.id}" }) { ItemCard(it, onOpen) }
             section(R.string.infra_tab_disconnectors, state.disconnectors.size)
@@ -347,13 +419,19 @@ fun InfraTrackScreen(onBack: () -> Unit, onOpen: OpenInfra, viewModel: InfraTrac
             Message(stringResource(R.string.infra_missing))
             return@Scaffold
         }
-        InfraTrackContent(state, viewModel::onTab, onOpen, Modifier.padding(padding))
+        InfraTrackContent(state, viewModel::onTab, onOpen, Modifier.padding(padding), viewModel::onDownload)
     }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun InfraTrackContent(state: InfraTrackUiState, onTab: (TrackTab) -> Unit = {}, onOpen: OpenInfra = { _, _ -> }, modifier: Modifier = Modifier) {
+internal fun InfraTrackContent(
+    state: InfraTrackUiState,
+    onTab: (TrackTab) -> Unit = {},
+    onOpen: OpenInfra = { _, _ -> },
+    modifier: Modifier = Modifier,
+    onDownload: () -> Unit = {},
+) {
     val data = state.data ?: return
     val tabs = listOf(
         Triple(TrackTab.PROFILES, R.string.infra_tab_profiles, state.profiles),
@@ -370,9 +448,13 @@ internal fun InfraTrackContent(state: InfraTrackUiState, onTab: (TrackTab) -> Un
                     listOf(
                         stringResource(R.string.infra_kind_package) to state.names.packageOf(data.executionPackageId),
                         stringResource(R.string.infra_field_enabled) to yesNo(data.enabled),
-                        stringResource(R.string.infra_tab_profiles) to "${state.profiles.size}",
+                        // Sin su paquete descargado no se sabe cuántos tiene: una raya, no un cero.
+                        stringResource(R.string.infra_tab_profiles) to if (state.download.downloaded) "${state.profiles.size}" else null,
                     ),
                 )
+                if (data.executionPackageId != null && (!state.download.downloaded || state.download.busy)) {
+                    PackageDownloadCard(state.names.packageOf(data.executionPackageId).orEmpty(), state.download, onDownload)
+                }
                 if (state.stations.isNotEmpty()) {
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         state.stations.forEach { station ->
