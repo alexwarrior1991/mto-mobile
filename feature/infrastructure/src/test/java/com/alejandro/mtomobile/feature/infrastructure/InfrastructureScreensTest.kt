@@ -131,6 +131,38 @@ class InfrastructureScreensTest {
     }
 
     @Test
+    fun aRigidCatenaryProfileShowsItsSupportAndNotAPole() {
+        show("profile-rigid-phone") { InfraProfileContent(sectionState("OCR SUPPORT", null, rigidArms()), onOpen = open) }
+        compose.onNodeWithText("Section at the rigid catenary support").assertIsDisplayed()
+        compose.onNodeWithText("Rigid catenary", substring = true).assertIsDisplayed()
+    }
+
+    @Test
+    fun aDropTubeUnderAPortalSaysSo() {
+        show("profile-portal-phone") { InfraProfileContent(sectionState("S2", listOf("1782", "-5327", "200"), flexibleArms()), onOpen = open) }
+        compose.onNodeWithText("Section at the portal").assertIsDisplayed()
+    }
+
+    @Test
+    fun aDropTubeUnderATunnelVaultSaysSo() {
+        show("profile-tunnel-phone") { InfraProfileContent(sectionState("S1T", listOf("1499", "-5114", "200"), flexibleArms().take(1)), onOpen = open) }
+        compose.onNodeWithText("Section in the tunnel").assertIsDisplayed()
+    }
+
+    @Test
+    fun aWallSupportSaysSo() {
+        show("profile-wall-phone") { InfraProfileContent(sectionState("S-1T-W", listOf("2630", "-4416", "900"), flexibleArms().take(1)), onOpen = open) }
+        compose.onNodeWithText("Section at the wall support").assertIsDisplayed()
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = TABLET)
+    fun onATabletTheRigidSupportStaysBesideTheData() {
+        show("profile-rigid-tablet") { InfraProfileContent(sectionState("OCR SUPPORT", null, rigidArms()), onOpen = open) }
+        compose.onNodeWithText("Section at the rigid catenary support").assertIsDisplayed()
+    }
+
+    @Test
     fun anElementSaysItsDataAndLinksToWhatItNames() {
         val state = InfraElementUiState(
             loading = false, kind = InfraKind.INSULATORS,
@@ -197,6 +229,26 @@ class InfrastructureScreensTest {
             insulators = listOf(summary(InfraKind.INSULATORS, 300, "AS-1", "IN_TRACK", kp = "17925", stationId = 10)),
             schematic = schematic, names = names, download = PackageDownload(syncedAt = System.currentTimeMillis()),
         )
+    }
+
+    private fun flexibleArms() = listOf(
+        CantileverData(id = 1, cwHeight = "5.3", stagger = "-20", catenaryHeight = "1.4", armAngle = "-8", cantileverType = LovRef(code = "EMT-1P"), steadyArm = SteadyArmData(1150, LovRef(code = "BA1"))),
+        CantileverData(id = 2, cwHeight = "5.3", stagger = "20", catenaryHeight = "1.4", cantileverType = LovRef(code = "EMT-2P"), steadyArm = SteadyArmData(1150, LovRef(code = "BA1"))),
+    )
+
+    private fun rigidArms() = listOf(
+        CantileverData(id = 1, cwHeight = "4.6", stagger = "-20", cantileverType = LovRef(code = "OCR")),
+        CantileverData(id = 2, cwHeight = "4.65", stagger = "25", cantileverType = LovRef(code = "OCR")),
+    )
+
+    /** Un perfil con ese tipo de soporte y, si las trae, sus tres medidas (gálibo, carril a base, altura del soporte). */
+    private fun sectionState(supportType: String, pole: List<String>?, arms: List<CantileverData>): InfraProfileUiState {
+        val data = ProfileData(
+            id = 1002, profileId = "P-100", kp = "20100", orderInTrack = 5, trackId = 100,
+            poleGaugeLocation = pole?.get(0), railPoleDistance = pole?.get(1), heightCantileverSupport = pole?.get(2),
+            supportType = LovRef(code = supportType), cantilevers = arms,
+        )
+        return InfraProfileUiState(loading = false, data = data, section = profileSection(data), trackName = "VIA 1", position = 5, count = 340)
     }
 
     private fun profileState(): InfraProfileUiState {

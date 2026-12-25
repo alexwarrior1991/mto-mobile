@@ -23,7 +23,30 @@ data class Measure(val value: Double?, val drawn: Double) {
 /** Un punto en mm: x hacia la derecha desde el eje de la vía, y hacia arriba desde la cabeza del carril. */
 data class Point(val x: Double, val y: Double)
 
-/** Una ménsula en la sección: sus puntos, y el texto de cada una de sus cotas tal como lo dio el servicio. */
+/**
+ * Qué sujeta la catenaria en un perfil: un poste con su macizo, un pendolón colgado del dintel de un pórtico (o
+ * de una viga), un pendolón colgado de la bóveda de un túnel, un soporte atornillado a un muro, o el soporte de
+ * la catenaria rígida, que no lleva ni poste ni ménsula.
+ */
+enum class SupportStructure { MAST, PORTAL, TUNNEL, WALL, RIGID }
+
+/** Una varilla del soporte de catenaria rígida: su x, y de dónde (el travesaño) a dónde (la bóveda) sube, en mm. */
+data class SectionRod(val x: Double, val from: Double, val to: Double)
+
+/**
+ * El soporte de catenaria rígida de un hilo, en mm: dónde acaba por arriba el carril conductor, el travesaño
+ * (de [barX1] a [barX2], a [barY]) y las dos varillas que lo cuelgan de la bóveda.
+ */
+data class RigidSupport(val railTop: Double, val barX1: Double, val barX2: Double, val barY: Double, val rods: List<SectionRod>)
+
+/** El tubo de un pendolón en mm: de [x1] a [x2], de su base ([from]) al dintel o a la bóveda ([to]). */
+data class SectionTube(val x1: Double, val x2: Double, val from: Double, val to: Double)
+
+/**
+ * Una ménsula en la sección: sus puntos, y el texto de cada una de sus cotas tal como lo dio el servicio. En
+ * catenaria rígida no hay ménsula: [rigid] trae su soporte, y de lo demás solo valen el hilo de contacto
+ * ([contact], [cwHeight], [stagger] y sus textos).
+ */
 data class SectionArm(
     val index: Int,
     val contact: Point,
@@ -44,6 +67,7 @@ data class SectionArm(
     val cwText: String,
     val systemText: String,
     val staggerText: String,
+    val rigid: RigidSupport? = null,
 )
 
 /** La sección de un perfil por su poste, en mm, con lo que hace falta para pintarla a cualquier tamaño. */
@@ -65,7 +89,19 @@ data class ProfileSection(
     val gaugeText: String,
     val railToBaseText: String,
     val supportHeightText: String,
-)
+    val structure: SupportStructure = SupportStructure.MAST,
+    /** De dónde cuelga lo que cuelga: el dintel de un pórtico o la clave de la bóveda, en mm. */
+    val structureY: Double = topY,
+    val tube: SectionTube? = null,
+) {
+    /** El intradós de la bóveda en mm: la clave sobre el centro del dibujo y los bordes algo más bajos. */
+    fun vaultY(x: Double): Double = vaultY(x, structureY, left, right)
+}
+
+private fun vaultY(x: Double, structureY: Double, left: Double, right: Double): Double {
+    val t = 2 * ((x - left) / (right - left)) - 1
+    return structureY - SectionConstants.VAULT_SAG * t * t
+}
 
 object SectionConstants {
     /** La mitad del ancho de vía, en mm (1.435 entre caras activas). */
@@ -83,6 +119,60 @@ object SectionConstants {
     const val SYSTEM_HEIGHT = 1400.0
     const val ARM_LENGTH = 1150.0
     const val ARM_ANGLE = 8.0
+
+    /** El tubo de un pendolón, más fino que un poste; el canto del dintel y el grosor de la bóveda, como se dibujan. */
+    const val DROP_TUBE_WIDTH = 160.0
+    const val BEAM_DEPTH = 450.0
+    const val VAULT_DEPTH = 420.0
+    const val VAULT_SAG = 700.0
+
+    /** El soporte de catenaria rígida: el carril conductor, su aislador, el travesaño y sus varillas. */
+    const val RIGID_RAIL_HEIGHT = 130.0
+    const val RIGID_RAIL_WIDTH = 70.0
+    const val RIGID_INSULATOR = 320.0
+    const val RIGID_BAR_HALF = 550.0
+    const val RIGID_BAR_DEPTH = 70.0
+    const val RIGID_ROD_OFFSET = 420.0
+    const val RIGID_ROD = 600.0
+
+    /** Lo típico de lo que no es un poste: un pendolón (gálibo, base sobre el carril, soporte corto) y un soporte de muro. */
+    const val HANGING_GAUGE = 1800.0
+    const val HANGING_RAIL_TO_BASE = -5200.0
+    const val HANGING_SUPPORT_HEIGHT = 200.0
+    const val WALL_RAIL_TO_BASE = -4500.0
+    const val WALL_SUPPORT_HEIGHT = 900.0
+}
+
+private fun codeOf(reference: LovRef?): String = reference?.code.orEmpty().trim().uppercase().replace(Regex("\\s+"), " ")
+
+private val TUNNEL_CODE = Regex("S-?[123]T")
+private val WALL_CODE = Regex("(.*\\s)?S-?[123]T-?[WHRL]")
+private val PORTAL_CODES = listOf(Regex("S[123](/B7|\\(DIAG\\)|-CLAMP|-R)?"), Regex("C-27[2-5]B?"), Regex("S-?[123]T-?B\\d"))
+
+/** Qué estructura nombra un código del catálogo de soportes (o de postes, donde a veces se apunta el soporte). */
+private fun structureOfCode(code: String): SupportStructure? = when {
+    code == "OCR SUPPORT" -> SupportStructure.RIGID
+    // Soporte en túnel para una, dos o tres ménsulas: cuelga de la bóveda.
+    TUNNEL_CODE.matches(code) -> SupportStructure.TUNNEL
+    // Soporte en muro (tipos W, H, R y L), también con su suplemento («SUPL-5 + S-1T-W»).
+    WALL_CODE.matches(code) -> SupportStructure.WALL
+    // Soporte en el dintel de un pórtico o de un semipórtico, silleta en una viga de estación, o en la marquesina.
+    PORTAL_CODES.any { it.matches(code) } || code in setOf("SF-2PR", "BEAM SUPPORT", "CANOPY") -> SupportStructure.PORTAL
+    else -> null
+}
+
+/**
+ * Qué sujeta la catenaria en [profile]: lo dice su tipo de soporte y, si no, su tipo de poste. Sin ninguno que lo
+ * diga, catenaria rígida si todas sus ménsulas lo son (tipo OCR), un soporte de muro si la base está por encima
+ * del carril, y un poste en otro caso. Las mismas reglas que `supportStructure` de mto-frontend.
+ */
+fun supportStructure(profile: ProfileData): SupportStructure {
+    structureOfCode(codeOf(profile.supportType))?.let { return it }
+    structureOfCode(codeOf(profile.poleType))?.let { return it }
+    val arms = profile.arms.take(3)
+    if (arms.isNotEmpty() && arms.all { codeOf(it.cantileverType) == "OCR" }) return SupportStructure.RIGID
+    val railToBase = number(profile.railPoleDistance)
+    return if (railToBase != null && railToBase < 0) SupportStructure.WALL else SupportStructure.MAST
 }
 
 private fun number(raw: String?): Double? = raw?.trim()?.takeIf(String::isNotEmpty)?.toDoubleOrNull()?.takeIf { it.isFinite() }
@@ -102,32 +192,95 @@ private fun withUnit(raw: String?, unit: String): String = plainNumber(raw).let 
  */
 fun profileSection(profile: ProfileData): ProfileSection {
     val c = SectionConstants
-    val gauge = measure(number(profile.poleGaugeLocation), 1.0, c.GAUGE, 800.0, 7000.0)
-    val railToBase = measure(number(profile.railPoleDistance), 1.0, c.RAIL_TO_BASE, -8000.0, 3000.0)
-    // Con el desnivel negativo la base queda por encima del carril: un soporte de túnel o de muro.
+    val structure = supportStructure(profile)
+    val rigid = structure == SupportStructure.RIGID
+    val hanging = structure == SupportStructure.PORTAL || structure == SupportStructure.TUNNEL
+    val mast = structure == SupportStructure.MAST
+    val wall = structure == SupportStructure.WALL
+    val gauge = measure(number(profile.poleGaugeLocation), 1.0, if (hanging) c.HANGING_GAUGE else c.GAUGE, 800.0, 7000.0)
+    val typicalRailToBase = if (hanging) c.HANGING_RAIL_TO_BASE else if (wall) c.WALL_RAIL_TO_BASE else c.RAIL_TO_BASE
+    var railToBase = measure(number(profile.railPoleDistance), 1.0, typicalRailToBase, -8000.0, 3000.0)
+    // Lo que no es un poste tiene la base por encima del carril: un dato que diga lo contrario se dibuja con lo típico.
+    if (!mast && railToBase.drawn >= 0) railToBase = railToBase.copy(drawn = typicalRailToBase)
+    // Con el desnivel negativo la base queda por encima del carril: cuelga, o va en un muro.
     val tunnel = railToBase.drawn < 0
     var supportHeight = measure(number(profile.heightCantileverSupport), 1.0, c.SUPPORT_HEIGHT, 100.0, 12000.0)
-    if (supportHeight.assumed && tunnel) supportHeight = supportHeight.copy(drawn = c.TUNNEL_SUPPORT_HEIGHT)
+    if (supportHeight.assumed && tunnel) {
+        supportHeight = supportHeight.copy(drawn = if (hanging) c.HANGING_SUPPORT_HEIGHT else if (wall) c.WALL_SUPPORT_HEIGHT else c.TUNNEL_SUPPORT_HEIGHT)
+    }
 
     val g = gauge.drawn
     val baseY = -railToBase.drawn
     val hingeY = baseY + supportHeight.drawn
-    val arms = profile.arms.take(3).mapIndexed { index, cantilever -> sectionArm(cantilever, index, g, hingeY) }
+    var arms = profile.arms.take(3).mapIndexed { index, cantilever ->
+        if (rigid) rigidArm(cantilever, index) else sectionArm(cantilever, index, g, hingeY)
+    }
 
-    val highest = (arms.map { it.upperHinge.y } + hingeY + (c.CW_HEIGHT + c.SYSTEM_HEIGHT)).max()
-    val topY = highest + 400
+    val supportWidth = if (hanging) c.DROP_TUBE_WIDTH else c.POLE_WIDTH
+    val highest = if (rigid) (arms.mapNotNull { it.rigid?.barY } + (c.CW_HEIGHT + c.RIGID_RAIL_HEIGHT + c.RIGID_INSULATOR)).max()
+    else (arms.map { it.upperHinge.y } + hingeY + (c.CW_HEIGHT + c.SYSTEM_HEIGHT)).max()
+    // De dónde cuelga: el dintel o la clave de la bóveda, por encima de todo lo demás.
+    val structureY = highest + (if (rigid) c.RIGID_ROD else if (hanging) 500.0 else 400.0)
+    val overhead = when (structure) {
+        SupportStructure.PORTAL -> c.BEAM_DEPTH
+        SupportStructure.TUNNEL, SupportStructure.RIGID -> c.VAULT_DEPTH
+        else -> 0.0
+    }
+    val topY = structureY
     val groundY = -800.0
-    val foundationBottom = if (tunnel) groundY else min(groundY, baseY - c.FOUNDATION_DEPTH)
+    val foundationBottom = if (mast && !tunnel) min(groundY, baseY - c.FOUNDATION_DEPTH) else groundY
     // Hasta un poco más allá del carril de fuera: en un teléfono cada milímetro de ancho que no se dibuja es escala que se gana.
-    val xs = listOf(-g - c.POLE_WIDTH - (if (tunnel) 200.0 else c.FOUNDATION_HALF), c.RAIL_HALF + 600) +
-        arms.flatMap { listOf(it.registrationTo.x, it.bracketEnd.x, it.messenger.x + 200) }
+    val xs = listOf(c.RAIL_HALF + 600) + if (rigid) {
+        listOf(-c.RAIL_HALF - 600) + arms.flatMap { listOf(it.rigid!!.barX1 - 300, it.rigid.barX2 + 300) }
+    } else {
+        listOf(-g - supportWidth - (if (mast && !tunnel) c.FOUNDATION_HALF else 200.0)) +
+            arms.flatMap { listOf(it.registrationTo.x, it.bracketEnd.x, it.messenger.x + 200) }
+    }
+    val left = xs.min() - 200
+    val right = xs.max() + 200
+    // Las varillas de la rígida suben hasta la bóveda, que depende de lo ancho que sea el dibujo.
+    if (rigid) {
+        arms = arms.map { arm ->
+            val support = arm.rigid!!
+            arm.copy(rigid = support.copy(rods = support.rods.map { it.copy(to = vaultY(it.x, structureY, left, right)) }))
+        }
+    }
+    // El tubo de un pendolón, de su base al dintel o a la bóveda.
+    val tube = if (!hanging) null else SectionTube(
+        -g - c.DROP_TUBE_WIDTH, -g, baseY,
+        if (structure == SupportStructure.TUNNEL) vaultY(-g - c.DROP_TUBE_WIDTH / 2, structureY, left, right) else structureY,
+    )
     return ProfileSection(
         tunnel = tunnel, gauge = gauge, railToBase = railToBase, supportHeight = supportHeight,
         baseY = baseY, hingeY = hingeY, topY = topY, groundY = groundY, foundationBottom = foundationBottom, arms = arms,
-        left = xs.min() - 200, right = xs.max() + 200, bottom = foundationBottom - 150, top = topY + 150,
+        left = left, right = right, bottom = foundationBottom - 150, top = topY + overhead + 150,
         gaugeText = withUnit(profile.poleGaugeLocation, "mm"),
         railToBaseText = withUnit(profile.railPoleDistance, "mm"),
         supportHeightText = withUnit(profile.heightCantileverSupport, "mm"),
+        structure = structure, structureY = structureY, tube = tube,
+    )
+}
+
+/**
+ * El soporte de catenaria rígida de una «ménsula»: el hilo de contacto en la boca del carril conductor, el
+ * aislador encima, el travesaño y las dos varillas (hasta dónde suben lo dice la sección entera).
+ */
+private fun rigidArm(cantilever: CantileverData, index: Int): SectionArm {
+    val c = SectionConstants
+    val cw = measure(number(cantilever.cwHeight), 1000.0, c.CW_HEIGHT, 3000.0, 8000.0)
+    val stagger = measure(number(cantilever.stagger), 10.0, 0.0, -800.0, 800.0)
+    val s = stagger.drawn
+    val contact = Point(s, cw.drawn)
+    val railTop = contact.y + c.RIGID_RAIL_HEIGHT
+    val barY = railTop + c.RIGID_INSULATOR
+    val rods = listOf(-1, 1).map { SectionRod(s + it * c.RIGID_ROD_OFFSET, barY, barY) }
+    // Sin ménsula ni sustentador: los puntos que no existen se quedan en el hilo.
+    return SectionArm(
+        index = index, contact = contact, messenger = contact, root = contact, hinge = contact, upperHinge = contact,
+        bracketEnd = contact, stayEnd = contact, registrationFrom = contact, registrationTo = contact, dropper = null,
+        withSteadyArm = false, cwHeight = cw, systemHeight = Measure(null, 0.0), stagger = stagger,
+        cwText = withUnit(cantilever.cwHeight, "m"), systemText = "", staggerText = withUnit(cantilever.stagger, "cm"),
+        rigid = RigidSupport(railTop, s - c.RIGID_BAR_HALF, s + c.RIGID_BAR_HALF, barY, rods),
     )
 }
 

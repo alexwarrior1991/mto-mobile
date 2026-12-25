@@ -20,10 +20,13 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
@@ -52,11 +55,17 @@ internal fun armColors(): List<Color> =
 
 private val DASH = PathEffect.dashPathEffect(floatArrayOf(10f, 8f))
 
+/** El aislador del soporte de catenaria rígida, del mismo marrón de día que de noche. */
+private val INSULATOR = Color(0xFFA1887F)
+
 /**
- * La sección de un perfil por su poste, a escala y al ancho que haya: la vía con sus dos carriles y su eje, el
- * poste a la izquierda con su macizo, y cada ménsula en su color, con el sustentador arriba y el hilo de
- * contacto abajo. Las cotas del poste van a su izquierda, las de cada ménsula en una columna a la derecha, y
- * debajo, una fila por cota horizontal. Lo que el perfil no trae se dibuja a trazos y sin cota.
+ * La sección de un perfil por su poste, a escala y al ancho que haya: la vía con sus dos carriles y su eje, lo
+ * que sujeta la catenaria a la izquierda (un poste con su macizo, un pendolón colgado del dintel de un pórtico
+ * o de la bóveda de un túnel, o un soporte en un muro) y cada ménsula en su color, con el sustentador arriba y
+ * el hilo de contacto abajo. En catenaria rígida no hay poste ni ménsula: de la bóveda cuelgan las varillas, el
+ * travesaño, el aislador y el carril conductor con el hilo en su boca. Las cotas del poste van a su izquierda,
+ * las de cada ménsula en una columna a la derecha, y debajo, una fila por cota horizontal. Lo que el perfil no
+ * trae se dibuja a trazos y sin cota.
  */
 @Composable
 fun ProfileSectionDrawing(section: ProfileSection, modifier: Modifier = Modifier) {
@@ -72,9 +81,11 @@ fun ProfileSectionDrawing(section: ProfileSection, modifier: Modifier = Modifier
         val column = 54.dp
         val lane = 20.dp
         // Las dos cotas del poste van una encima de otra: comparten columna.
-        val leftColumns = if ((!section.railToBase.assumed && section.railToBase.value != 0.0) || !section.supportHeight.assumed) 1 else 0
+        // La catenaria rígida no tiene poste: ni su distancia, ni su base, ni la altura de su ménsula.
+        val rigid = section.structure == SupportStructure.RIGID
+        val leftColumns = if (!rigid && ((!section.railToBase.assumed && section.railToBase.value != 0.0) || !section.supportHeight.assumed)) 1 else 0
         val rightColumns = section.arms.count { !it.cwHeight.assumed || !it.systemHeight.assumed }
-        val lanes = (if (section.gauge.assumed) 0 else 1) + section.arms.count { !it.stagger.assumed }
+        val lanes = (if (rigid || section.gauge.assumed) 0 else 1) + section.arms.count { !it.stagger.assumed }
         val geoWidth = section.right - section.left
         val geoHeight = section.top - section.bottom
         val drawingWidth = maxWidth - column * leftColumns - column * rightColumns
@@ -97,26 +108,126 @@ fun ProfileSectionDrawing(section: ProfileSection, modifier: Modifier = Modifier
             for (side in listOf(-1, 1)) drawRect(ink, Offset(x(side * c.RAIL_HALF - 35), y(0.0)), Size(70 * k, 170 * k))
             drawLine(soft, Offset(x(0.0), y(section.topY)), Offset(x(0.0), y(section.groundY)), thin, pathEffect = DASH)
 
-            // El poste (o el soporte de túnel), a trazos si no se sabe a qué distancia está.
-            val poleTop = (section.arms.map { it.upperHinge.y } + section.hingeY).max() + 250
+            // La bóveda de un túnel: una banda rayada sobre su intradós, de borde a borde.
+            fun vault() {
+                val steps = 24
+                val inner = (0..steps).map { section.left + it.toDouble() / steps * geoWidth }.map { Offset(x(it), y(section.vaultY(it))) }
+                val depth = (c.VAULT_DEPTH * k).toFloat()
+                val band = Path().apply {
+                    moveTo(inner.first().x, inner.first().y)
+                    inner.drop(1).forEach { lineTo(it.x, it.y) }
+                    inner.reversed().forEach { lineTo(it.x, it.y - depth) }
+                    close()
+                }
+                drawPath(band, fill)
+                clipPath(band) {
+                    val step = 7.dp.toPx()
+                    var at = inner.first().x - depth - size.height
+                    while (at < inner.last().x + depth) {
+                        drawLine(soft, Offset(at, y(section.structureY) + size.height), Offset(at + size.height + depth, y(section.structureY) - depth), thin)
+                        at += step
+                    }
+                }
+                inner.zipWithNext { from, to -> drawLine(ink, from, to, 1.5.dp.toPx()) }
+            }
+
+            // El dintel de un pórtico: una celosía, de borde a borde.
+            fun beam() {
+                val from = x(section.left)
+                val to = x(section.right)
+                val bottom = y(section.structureY)
+                val top = y(section.structureY + c.BEAM_DEPTH)
+                val bays = max(4, ((to - from) / max(8f, bottom - top)).toInt())
+                val step = (to - from) / bays
+                drawRect(fill, Offset(from, top), Size(to - from, bottom - top))
+                drawRect(ink, Offset(from, top), Size(to - from, bottom - top), style = Stroke(1.5.dp.toPx()))
+                for (bay in 0 until bays) {
+                    val up = bay % 2 == 0
+                    drawLine(soft, Offset(from + bay * step, if (up) bottom else top), Offset(from + (bay + 1) * step, if (up) top else bottom), thin)
+                }
+            }
+
+            // Lo que sujeta la catenaria, a trazos si no se sabe a qué distancia está.
             val poleEffect = if (section.gauge.assumed) DASH else null
-            drawRect(
-                ink, Offset(x(-g - c.POLE_WIDTH), y(poleTop)), Size(c.POLE_WIDTH.toFloat() * k, ((poleTop - section.baseY) * k).toFloat()),
-                style = Stroke(1.5.dp.toPx(), pathEffect = poleEffect),
-            )
-            if (!section.tunnel) {
-                val center = -g - c.POLE_WIDTH / 2
-                drawRect(soft, Offset(x(center - c.FOUNDATION_HALF), y(section.baseY)), Size((c.FOUNDATION_HALF * 2 * k).toFloat(), (c.FOUNDATION_DEPTH * k).toFloat()))
-                drawLine(ink, Offset(x(section.left), y(section.baseY)), Offset(x(-c.RAIL_HALF - 1200), y(section.baseY)), thin)
-            } else {
-                // Sin macizo: cuelga de la bóveda o del muro, que se dibuja como una raya gruesa por encima.
-                drawLine(ink, Offset(x(-g - c.POLE_WIDTH - 250), y(poleTop)), Offset(x(-g + 250), y(poleTop)), 3.dp.toPx())
+            val tube = section.tube
+            when {
+                // Catenaria rígida: solo la bóveda; el soporte va con cada hilo.
+                rigid -> vault()
+                // Un pendolón: el tubo que baja del dintel o de la bóveda, con su placa arriba.
+                tube != null -> {
+                    drawRect(fill, Offset(x(tube.x1), y(tube.to)), Size(((tube.x2 - tube.x1) * k).toFloat(), ((tube.to - tube.from) * k).toFloat()))
+                    drawRect(
+                        ink, Offset(x(tube.x1), y(tube.to)), Size(((tube.x2 - tube.x1) * k).toFloat(), ((tube.to - tube.from) * k).toFloat()),
+                        style = Stroke(1.5.dp.toPx(), pathEffect = poleEffect),
+                    )
+                    if (section.structure == SupportStructure.TUNNEL) vault() else beam()
+                    drawLine(ink, Offset(x(tube.x1 - 120), y(tube.to)), Offset(x(tube.x2 + 120), y(tube.to)), 3.dp.toPx())
+                }
+                // Un soporte en un muro: el muro, rayado, y la placa de la que sale la ménsula.
+                section.tunnel -> {
+                    val wallLeft = x(section.left)
+                    val wallTop = y(section.topY)
+                    val wallBottom = y(section.groundY)
+                    clipRect(wallLeft, wallTop, x(-g), wallBottom) {
+                        val step = 7.dp.toPx()
+                        var at = wallLeft - (wallBottom - wallTop)
+                        while (at < x(-g)) {
+                            drawLine(soft, Offset(at, wallBottom), Offset(at + (wallBottom - wallTop), wallTop), thin)
+                            at += step
+                        }
+                    }
+                    drawLine(ink, Offset(x(-g), wallTop), Offset(x(-g), wallBottom), 1.5.dp.toPx())
+                    drawRect(
+                        ink, Offset(x(-g), y(section.hingeY)), Size(max(3.dp.toPx(), 120 * k), max(3.dp.toPx(), ((section.hingeY - section.baseY) * k).toFloat())),
+                        style = Stroke(1.5.dp.toPx(), pathEffect = poleEffect),
+                    )
+                }
+                else -> {
+                    val poleTop = (section.arms.map { it.upperHinge.y } + section.hingeY).max() + 250
+                    drawRect(
+                        ink, Offset(x(-g - c.POLE_WIDTH), y(poleTop)), Size(c.POLE_WIDTH.toFloat() * k, ((poleTop - section.baseY) * k).toFloat()),
+                        style = Stroke(1.5.dp.toPx(), pathEffect = poleEffect),
+                    )
+                    val center = -g - c.POLE_WIDTH / 2
+                    drawRect(soft, Offset(x(center - c.FOUNDATION_HALF), y(section.baseY)), Size((c.FOUNDATION_HALF * 2 * k).toFloat(), (c.FOUNDATION_DEPTH * k).toFloat()))
+                    drawLine(ink, Offset(x(section.left), y(section.baseY)), Offset(x(-c.RAIL_HALF - 1200), y(section.baseY)), thin)
+                }
             }
 
             // Cada ménsula: el tubo, el tirante, el tubo de atirantado, su péndola, el brazo y los dos hilos.
             section.arms.forEach { arm ->
                 val color = colors[arm.index % colors.size]
                 val effect = if (arm.cwHeight.assumed) DASH else null
+                val support = arm.rigid
+                if (support != null) {
+                    // Catenaria rígida: las varillas, el travesaño, el aislador y el carril conductor con el hilo en su boca.
+                    val cx = x(arm.contact.x)
+                    support.rods.forEach { rod -> drawLine(ink, Offset(x(rod.x), y(rod.to)), Offset(x(rod.x), y(rod.from)), 1.5.dp.toPx(), pathEffect = effect) }
+                    val barHeight = max(3.dp.toPx(), (c.RIGID_BAR_DEPTH * k).toFloat())
+                    drawRect(soft, Offset(x(support.barX1), y(support.barY) - barHeight), Size(((support.barX2 - support.barX1) * k).toFloat(), barHeight))
+                    drawRect(ink, Offset(x(support.barX1), y(support.barY) - barHeight), Size(((support.barX2 - support.barX1) * k).toFloat(), barHeight), style = Stroke(thin))
+                    // El hilo va a su altura: el carril conductor acaba en él aunque, de pequeño, se dibuje más alto que a escala.
+                    val railWidth = max(6.dp.toPx(), (c.RIGID_RAIL_WIDTH * k).toFloat())
+                    val railHeight = max(10.dp.toPx(), (c.RIGID_RAIL_HEIGHT * k).toFloat())
+                    val insulatorTop = y(support.barY)
+                    val insulatorBottom = y(arm.contact.y) - railHeight
+                    drawLine(INSULATOR, Offset(cx, insulatorTop), Offset(cx, insulatorBottom), 1.5.dp.toPx())
+                    for (t in listOf(0.25f, 0.5f, 0.75f)) {
+                        val sy = insulatorTop + t * (insulatorBottom - insulatorTop)
+                        drawLine(INSULATOR, Offset(cx - 5.dp.toPx(), sy), Offset(cx + 5.dp.toPx(), sy), 2.dp.toPx(), StrokeCap.Round)
+                    }
+                    drawRect(color.copy(alpha = if (arm.cwHeight.assumed) 0.35f else 0.9f), Offset(cx - railWidth / 2, insulatorBottom), Size(railWidth, railHeight))
+                    drawRect(color, Offset(cx - railWidth / 2, insulatorBottom), Size(railWidth, railHeight), style = Stroke(thin, pathEffect = effect))
+                    val wire = Offset(cx, insulatorBottom + railHeight)
+                    drawCircle(Color.White, 3.5.dp.toPx(), wire)
+                    drawCircle(color, 3.5.dp.toPx(), wire, style = Stroke(2.dp.toPx()))
+                    if (section.arms.size > 1) {
+                        val badge = wire + Offset((arm.index - (section.arms.size - 1) / 2f) * 20.dp.toPx(), 16.dp.toPx())
+                        drawCircle(color, 8.dp.toPx(), badge)
+                        label(measurer, "${arm.index + 1}", badge, style.copy(color = Color.White, fontWeight = FontWeight.Bold), Anchor.CENTER)
+                    }
+                    return@forEach
+                }
                 drawLine(color, at(arm.hinge), at(arm.bracketEnd), 3.dp.toPx(), StrokeCap.Round, effect)
                 drawLine(color, at(arm.upperHinge), at(arm.stayEnd), 1.5.dp.toPx(), StrokeCap.Round, effect)
                 drawLine(color, at(arm.registrationFrom), at(arm.registrationTo), 2.dp.toPx(), StrokeCap.Round, effect)
@@ -133,12 +244,12 @@ fun ProfileSectionDrawing(section: ProfileSection, modifier: Modifier = Modifier
             }
 
             // Las cotas del poste, a su izquierda, una encima de otra.
-            val edge = x(-g - c.POLE_WIDTH) - 8.dp.toPx()
-            val poleX = -g - c.POLE_WIDTH
-            if (!section.railToBase.assumed && section.railToBase.value != 0.0) {
+            val poleX = -g - (if (tube != null) c.DROP_TUBE_WIDTH else c.POLE_WIDTH)
+            val edge = x(poleX) - 8.dp.toPx()
+            if (!rigid && !section.railToBase.assumed && section.railToBase.value != 0.0) {
                 vertical(measurer, style, ink, edge, y(0.0), y(section.baseY), section.railToBaseText, x(-c.RAIL_HALF), x(poleX), left = true)
             }
-            if (!section.supportHeight.assumed) {
+            if (!rigid && !section.supportHeight.assumed) {
                 vertical(measurer, style, ink, edge, y(section.baseY), y(section.hingeY), section.supportHeightText, x(poleX), x(poleX), left = true)
             }
 
@@ -149,7 +260,7 @@ fun ProfileSectionDrawing(section: ProfileSection, modifier: Modifier = Modifier
                 val color = colors[arm.index % colors.size]
                 val colored = style.copy(color = color)
                 if (!arm.cwHeight.assumed) vertical(measurer, colored, color, right, y(0.0), y(arm.contact.y), arm.cwText, x(c.RAIL_HALF), x(arm.contact.x), left = false)
-                if (!arm.systemHeight.assumed) {
+                if (arm.rigid == null && !arm.systemHeight.assumed) {
                     vertical(measurer, colored, color, right, y(arm.contact.y), y(arm.messenger.y), arm.systemText, x(arm.contact.x), x(arm.messenger.x), left = false)
                 }
                 right += column.toPx()
@@ -158,7 +269,7 @@ fun ProfileSectionDrawing(section: ProfileSection, modifier: Modifier = Modifier
             // Debajo, cada cota horizontal en su fila: la distancia del eje al poste y cada descentramiento.
             var row = height.toPx() + lane.toPx() / 2
             val foot = y(section.bottom + 150)
-            if (!section.gauge.assumed) {
+            if (!rigid && !section.gauge.assumed) {
                 horizontal(measurer, style, ink, row, x(-g), x(0.0), section.gaugeText, foot)
                 row += lane.toPx()
             }

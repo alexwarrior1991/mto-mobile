@@ -244,6 +244,15 @@ añade su `:feature:<módulo>`.
     vía). Un cambio allí se trae aquí. La estación de cada poste se calcula en el dispositivo, de lo primero a lo
     último de lo suyo en la vía (seccionadores, aisladores y accesos), porque `stationZones` solo lo da el esquema
     del servicio y sin cobertura no se le puede pedir.
+  - **Qué sujeta la catenaria decide qué se dibuja en la sección** (`supportStructure`, `SupportStructure`, las
+    reglas de `supportStructure` de mto-frontend): lo dice el tipo de soporte (`supportType.code`) y, si no, el de
+    poste. Un poste con su macizo; un pendolón colgado del dintel de un pórtico (`S1`, `S2`, `S3`, `C-272`…,
+    `SF-2PR`, `Beam Support`, `CANOPY`) o de la bóveda de un túnel (`S1T`, `S2T`, `S3T`); un soporte en un muro
+    (`S-1T-W/H/R/L`, o sin código y con la base por encima del carril); y la catenaria rígida (`OCR SUPPORT`, o todas
+    sus ménsulas de tipo `OCR`), que no lleva poste, ménsula ni sustentador: de la bóveda cuelgan las varillas, el
+    travesaño, el aislador y el carril conductor con el hilo en su boca (`SectionArm.rigid`), y sus cotas son solo la
+    altura de cada hilo y su descentramiento. El título y la nota de la ficha son los de su estructura. Un código
+    nuevo de soporte se añade a `structureOfCode`, aquí y en las dos webs.
   - **El esquema es una casilla por poste en una lista perezosa** (`TrackSchematicRow`): una vía tiene cientos de
     postes y solo se dibujan los que se ven. Un KP se dice en km+m (`formatKp`) y un número, como lo dio el
     servicio (`NumberText`), sin pasar por coma flotante.
