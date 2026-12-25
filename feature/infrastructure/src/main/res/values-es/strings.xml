@@ -97,6 +97,14 @@
     <string name="infra_section">Sección por el poste</string>
     <string name="infra_section_description">Dibujo de la sección por el poste, a escala</string>
     <string name="infra_section_hint">A escala. El poste se dibuja a la izquierda: el maestro no dice a qué lado está. Lo que el perfil no trae va a trazos y sin cota.</string>
+    <string name="infra_section_portal">Sección por el pórtico</string>
+    <string name="infra_section_tunnel">Sección por el túnel</string>
+    <string name="infra_section_wall">Sección por el soporte de muro</string>
+    <string name="infra_section_rigid">Sección por el soporte de catenaria rígida</string>
+    <string name="infra_section_hint_portal">A escala. El pendolón cuelga del dintel del pórtico y se dibuja a la izquierda del eje: el maestro no dice a qué lado está. Lo que el perfil no trae va a trazos y sin cota.</string>
+    <string name="infra_section_hint_tunnel">A escala. El pendolón cuelga de la bóveda del túnel y se dibuja a la izquierda del eje: el maestro no dice a qué lado está. Lo que el perfil no trae va a trazos y sin cota.</string>
+    <string name="infra_section_hint_wall">A escala. El soporte va atornillado al muro, que se dibuja a la izquierda: el maestro no dice a qué lado está. Lo que el perfil no trae va a trazos y sin cota.</string>
+    <string name="infra_section_hint_rigid">A escala. Catenaria rígida: sin poste, ménsula ni sustentador. De la bóveda cuelgan las varillas, el travesaño, el aislador y el carril conductor, con el hilo de contacto en su boca. Lo que el perfil no trae va a trazos y sin cota.</string>
     <string name="infra_sync_failed">%1$s · la última actualización falló</string>
     <string name="infra_synced">Datos de %1$s</string>
     <string name="infra_syncing">Actualizando…</string>

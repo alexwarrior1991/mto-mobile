@@ -542,6 +542,24 @@ private fun NeighbourBar(state: InfraProfileUiState, onShow: (Long) -> Unit) {
     }
 }
 
+/** El título de la sección, según qué sujete la catenaria. */
+private fun sectionTitle(structure: SupportStructure): Int = when (structure) {
+    SupportStructure.MAST -> R.string.infra_section
+    SupportStructure.PORTAL -> R.string.infra_section_portal
+    SupportStructure.TUNNEL -> R.string.infra_section_tunnel
+    SupportStructure.WALL -> R.string.infra_section_wall
+    SupportStructure.RIGID -> R.string.infra_section_rigid
+}
+
+/** Lo que dice la ficha debajo del dibujo, según qué sujete la catenaria. */
+private fun sectionHint(structure: SupportStructure): Int = when (structure) {
+    SupportStructure.MAST -> R.string.infra_section_hint
+    SupportStructure.PORTAL -> R.string.infra_section_hint_portal
+    SupportStructure.TUNNEL -> R.string.infra_section_hint_tunnel
+    SupportStructure.WALL -> R.string.infra_section_hint_wall
+    SupportStructure.RIGID -> R.string.infra_section_hint_rigid
+}
+
 @Composable
 internal fun InfraProfileContent(state: InfraProfileUiState, onOpen: OpenInfra = { _, _ -> }, modifier: Modifier = Modifier) {
     val data = state.data ?: return
@@ -551,9 +569,9 @@ internal fun InfraProfileContent(state: InfraProfileUiState, onOpen: OpenInfra =
             if (section != null) {
                 OutlinedCard(Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        MtoFieldTitle(stringResource(R.string.infra_section))
+                        MtoFieldTitle(stringResource(sectionTitle(section.structure)))
                         ProfileSectionDrawing(section)
-                        Text(stringResource(R.string.infra_section_hint), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.outline)
+                        Text(stringResource(sectionHint(section.structure)), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.outline)
                     }
                 }
             }

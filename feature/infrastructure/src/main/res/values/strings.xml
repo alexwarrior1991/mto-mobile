@@ -97,6 +97,14 @@
     <string name="infra_section">Section at the pole</string>
     <string name="infra_section_description">Drawing of the section at the pole, to scale</string>
     <string name="infra_section_hint">To scale. The pole is drawn on the left: the master data does not say which side it is on. What the profile lacks is dashed, without a dimension.</string>
+    <string name="infra_section_portal">Section at the portal</string>
+    <string name="infra_section_tunnel">Section in the tunnel</string>
+    <string name="infra_section_wall">Section at the wall support</string>
+    <string name="infra_section_rigid">Section at the rigid catenary support</string>
+    <string name="infra_section_hint_portal">To scale. The drop tube hangs from the portal beam and is drawn left of the axis: the master data does not say which side it is on. What the profile lacks is dashed, without a dimension.</string>
+    <string name="infra_section_hint_tunnel">To scale. The drop tube hangs from the tunnel vault and is drawn left of the axis: the master data does not say which side it is on. What the profile lacks is dashed, without a dimension.</string>
+    <string name="infra_section_hint_wall">To scale. The support is bolted to the wall, drawn on the left: the master data does not say which side it is on. What the profile lacks is dashed, without a dimension.</string>
+    <string name="infra_section_hint_rigid">To scale. Rigid catenary: no pole, cantilever or messenger wire. The rods, the crossbar, the insulator and the conductor rail hang from the vault, with the contact wire in its mouth. What the profile lacks is dashed, without a dimension.</string>
     <string name="infra_sync_failed">%1$s · the last refresh failed</string>
     <string name="infra_synced">Data from %1$s</string>
     <string name="infra_syncing">Refreshing…</string>

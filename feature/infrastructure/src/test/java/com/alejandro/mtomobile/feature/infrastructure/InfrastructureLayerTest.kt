@@ -252,6 +252,87 @@ class InfrastructureLayerTest {
     }
 
     @Test
+    fun whatHoldsTheCatenaryDecidesTheSectionADropTubeAWallSupportOrTheRigidCatenary() {
+        // Lo dice el tipo de soporte y, si no, el tipo de poste (donde a veces se apunta el soporte).
+        fun structureOf(supportType: String?, poleType: String?) =
+            supportStructure(ProfileData(supportType = supportType?.let { LovRef(code = it) }, poleType = poleType?.let { LovRef(code = it) }))
+        assertEquals(SupportStructure.MAST, structureOf(null, "HEB-240"))
+        assertEquals(SupportStructure.MAST, structureOf("FLEXIBLE", "HEB-240"))
+        assertEquals(SupportStructure.MAST, structureOf("S2-PS", "HEB-240"))
+        assertEquals(SupportStructure.MAST, structureOf(null, null))
+        listOf("S1", "S2", "S3", "S1/B7", "S1(Diag)", "s1-clamp", "C-272", "C-273b", "SF-2PR", "Beam Support", "S-1T-B1").forEach {
+            assertEquals(it, SupportStructure.PORTAL, structureOf(it, "HEB-300"))
+        }
+        listOf("S1T", "S2T", "S3T").forEach { assertEquals(it, SupportStructure.TUNNEL, structureOf(null, it)) }
+        listOf("S-1T-W", "S-1T-H", "S-2T-R", "S-1T-L", "SUPL-5 + S-1T-W").forEach { assertEquals(it, SupportStructure.WALL, structureOf(null, it)) }
+        assertEquals(SupportStructure.RIGID, structureOf(" ocr  support ", "Parafil"))
+        // Sin soporte que lo diga: rígida si todas sus ménsulas lo son; de muro si la base está por encima del carril.
+        assertEquals(SupportStructure.RIGID, supportStructure(ProfileData(cantilevers = listOf(CantileverData(cantileverType = LovRef(code = "OCR"))))))
+        assertEquals(SupportStructure.WALL, supportStructure(ProfileData(railPoleDistance = "-4960")))
+
+        // Un pendolón de pórtico: el tubo baja del dintel hasta su base, por encima del carril, sin macizo.
+        val arm = CantileverData(cwHeight = "5.3", stagger = "-20", catenaryHeight = "1.4", steadyArm = SteadyArmData(length = 1150))
+        val portal = profileSection(
+            ProfileData(poleGaugeLocation = "1782", railPoleDistance = "-5327", heightCantileverSupport = "200", supportType = LovRef(code = "S2"), cantilevers = listOf(arm)),
+        )
+        assertEquals(SupportStructure.PORTAL, portal.structure)
+        assertTrue(portal.tunnel)
+        assertEquals(5327.0, portal.baseY, 0.0)
+        assertEquals(5327.0, portal.tube!!.from, 0.0)
+        assertEquals(portal.structureY, portal.tube!!.to, 0.0)
+        assertTrue(portal.arms.all { it.upperHinge.y < portal.tube!!.to })
+        assertEquals(portal.groundY, portal.foundationBottom, 0.0)
+        assertTrue(portal.top >= portal.structureY + SectionConstants.BEAM_DEPTH)
+        // Uno de túnel cuelga de la bóveda, que en los bordes es más baja que en su clave.
+        val drop = profileSection(
+            ProfileData(poleGaugeLocation = "1499", railPoleDistance = "-5114", heightCantileverSupport = "200", poleType = LovRef(code = "S1T"), cantilevers = listOf(arm)),
+        )
+        assertEquals(SupportStructure.TUNNEL, drop.structure)
+        assertTrue(drop.tube!!.to < drop.structureY)
+        assertEquals(drop.vaultY(-1499.0 - 80), drop.tube!!.to, 0.001)
+        // Sin medidas, un pendolón se dibuja con las típicas de un pendolón, no con las de un poste.
+        val bareDrop = profileSection(ProfileData(supportType = LovRef(code = "S1"), cantilevers = listOf(arm)))
+        assertEquals(listOf(5200.0, 1800.0, 5400.0), listOf(bareDrop.baseY, bareDrop.gauge.drawn, bareDrop.hingeY))
+        assertTrue(bareDrop.gauge.assumed && bareDrop.railToBase.assumed)
+
+        // La catenaria rígida: ni poste, ni ménsula, ni sustentador. El hilo en la boca del carril conductor, colgado
+        // de la bóveda por su aislador, su travesaño y sus dos varillas.
+        val rigid = profileSection(
+            ProfileData(
+                supportType = LovRef(code = "OCR SUPPORT"), poleType = LovRef(code = "Parafil"),
+                cantilevers = listOf(
+                    CantileverData(cwHeight = "4.6", stagger = "-20", cantileverType = LovRef(code = "OCR")),
+                    CantileverData(cwHeight = "4.65", stagger = "25", cantileverType = LovRef(code = "OCR")),
+                ),
+            ),
+        )
+        assertEquals(SupportStructure.RIGID, rigid.structure)
+        assertNull(rigid.tube)
+        val first = rigid.arms[0]
+        val support = first.rigid!!
+        assertEquals(Point(-200.0, 4600.0), first.contact)
+        assertEquals(4600 + SectionConstants.RIGID_RAIL_HEIGHT, support.railTop, 0.0)
+        assertEquals(support.railTop + SectionConstants.RIGID_INSULATOR, support.barY, 0.0)
+        support.rods.forEach {
+            assertEquals(support.barY, it.from, 0.0)
+            assertEquals(rigid.vaultY(it.x), it.to, 0.001)
+            assertTrue(it.to > it.from)
+        }
+        assertEquals(Point(250.0, 4650.0), rigid.arms[1].contact)
+        // Sus cotas: la altura de cada hilo y su descentramiento; la del sistema no existe.
+        assertEquals(listOf("4.6 m", "", "-20 cm"), listOf(first.cwText, first.systemText, first.staggerText))
+        assertTrue(first.systemHeight.assumed)
+        // Todo cabe en su marco, con la bóveda encima.
+        assertTrue(support.barX1 > rigid.left && rigid.arms[1].rigid!!.barX2 < rigid.right)
+        assertTrue(rigid.top >= rigid.structureY + SectionConstants.VAULT_DEPTH)
+        // Un poste sigue siendo un poste.
+        val mast = profileSection(ProfileData(poleGaugeLocation = "2800", railPoleDistance = "500", poleType = LovRef(code = "HEB-240"), cantilevers = listOf(arm)))
+        assertEquals(SupportStructure.MAST, mast.structure)
+        assertNull(mast.tube)
+        assertNull(mast.arms[0].rigid)
+    }
+
+    @Test
     fun theSchematicPutsEachInsulatorBetweenItsPolesAndEachPoleInItsStation() {
         fun pole(id: Long, kp: String, stagger: String? = null) =
             ProfileData(id = id, profileId = "P-$id", kp = kp, span = "50.000", cantilevers = listOfNotNull(stagger?.let { CantileverData(stagger = it) }))
