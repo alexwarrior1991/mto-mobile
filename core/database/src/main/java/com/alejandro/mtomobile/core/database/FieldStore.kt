@@ -171,6 +171,10 @@ abstract class FieldDao {
     @Query("SELECT * FROM field_event WHERE sequence = :sequence")
     abstract suspend fun event(sequence: Long): FieldEventEntity?
 
+    /** Un evento subido por `SyncBufferedEvents`: el servicio lo tiene, y deja de estar por subir. */
+    @Query("UPDATE field_event SET state = 'APPLIED' WHERE sequence = :sequence AND state = 'PENDING'")
+    abstract suspend fun markStoredOne(sequence: Long)
+
     @Query("SELECT COUNT(*) FROM field_event WHERE operationId = :operationId")
     abstract suspend fun eventsOfOperation(operationId: Long): Int
 

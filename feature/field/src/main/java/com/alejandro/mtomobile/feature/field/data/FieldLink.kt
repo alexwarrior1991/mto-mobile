@@ -371,6 +371,8 @@ class FieldLink @Inject constructor(
                 Join.newBuilder().setShiftId(shiftId).setLastCommandSequence(session.lastCommandSequence).setVehicleId(session.vehicleId.orEmpty()),
             ).build(),
         )
+        // Lo atrasado es lo que ya estaba sin subir al abrir este stream; lo que se diga después va en vivo, detrás.
+        val behind = dao.pendingEventsOnce(shiftId).mapTo(HashSet()) { it.sequence }
         val welcomed = CompletableDeferred<Unit>()
         val headers = fieldHeaders(token)
         val stub = FieldServiceGrpcKt.FieldServiceCoroutineStub(channel)
@@ -389,7 +391,9 @@ class FieldLink @Inject constructor(
             }
             // Lo atrasado: lo que quedó sin subir antes de este stream. Si trae tareas, sube primero por
             // `SyncBufferedEvents`, en orden: en vivo el servicio no admite una tarea con algo sin subir por debajo.
-            dao.pendingEventsOnce(shiftId).let { backlog -> if (backlog.any { it.taskId != null }) upload(stub, headers, deviceId, shiftId, backlog) }
+            dao.pendingEventsOnce(shiftId).filter { it.sequence in behind }.let { backlog ->
+                if (backlog.any { it.taskId != null }) upload(stub, headers, deviceId, shiftId, backlog)
+            }
             // Lo que el servicio aún no ha confirmado, en su orden; cada evento, una vez por stream.
             val sent = HashSet<Long>()
             dao.pendingEvents(shiftId).collect { events ->
@@ -426,7 +430,7 @@ class FieldLink @Inject constructor(
             },
             headers,
         )
-        dao.markStored(shiftId, events.last().sequence)
+        database.withTransaction { events.forEach { dao.markStoredOne(it.sequence) } }
     }
 
     /** Guarda una orden con su marca, en una transacción. Devuelve la que hay que avisar: una nueva de las que se enseñan. */

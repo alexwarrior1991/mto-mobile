@@ -483,7 +483,7 @@ class FieldLayerTest {
         // mto-maintenance dirá que no a la última.
         service.rejectTasks["tk-2"] = "TRN-001: Task 2 is CANCELLED"
         service.reachable = true
-        await { tasksReturned.size == 1 && database.fieldDao().pendingEventCount().first() == 0 }
+        await { tasksReturned.size == 2 && database.fieldDao().pendingEventCount().first() == 0 }
         val upload = service.syncs.single()
         assertTrue(upload.first().hasJoin())
         assertEquals(listOf(3L, 4L, 5L), upload.drop(1).map { it.sequence })
@@ -492,7 +492,6 @@ class FieldLayerTest {
         assertEquals(listOf(1L, 2L, 3L, 4L, 5L), service.events().map { it.sequence })
         // Lo rechazado vuelve a la cola de mantenimiento con su motivo y su operación, una vez.
         assertEquals(Triple("tk-2", "START_TASK\n{}", "TRN-001: Task 2 is CANCELLED"), tasksReturned.first())
-        await { tasksReturned.size == 2 }
         assertEquals("COMPLETE_TASK\n{}", tasksReturned[1].second)
         service.rejectTasks.clear()
 
