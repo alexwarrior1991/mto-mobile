@@ -13,6 +13,7 @@ import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import com.alejandro.mtomobile.feature.maintenance.remote.MaintenanceApi
+import com.alejandro.mtomobile.core.database.TaskEventOutcomes
 import dagger.Module
 import dagger.Provides
 import dagger.assisted.Assisted
@@ -107,4 +108,8 @@ object MaintenanceModule {
 
     @Provides
     fun pushRequester(scheduler: MaintenanceSyncScheduler): MaintenancePushRequester = scheduler
+
+    /** La cola de mantenimiento, vista desde el canal en vivo del corte: adonde vuelve una tarea que el canal no lleva. */
+    @Provides
+    fun taskEventOutcomes(outbox: MaintenanceOutbox): TaskEventOutcomes = outbox
 }

@@ -10,6 +10,10 @@ import com.alejandro.mtomobile.core.auth.oidc.TokenResult
 import com.alejandro.mtomobile.core.auth.store.TokenStore
 import com.alejandro.mtomobile.core.database.LocalDataOwner
 import com.alejandro.mtomobile.core.database.MtoDatabase
+import com.alejandro.mtomobile.core.database.TaskCompletion
+import com.alejandro.mtomobile.core.database.TaskDefect
+import com.alejandro.mtomobile.core.database.TaskEventChannel
+import com.alejandro.mtomobile.core.database.TaskEventDraft
 import com.alejandro.mtomobile.core.network.ApiConfig
 import com.alejandro.mtomobile.core.network.ApiErrorInterceptor
 import com.alejandro.mtomobile.core.network.BearerInterceptor
@@ -85,6 +89,9 @@ class MaintenanceLayerTest {
     private lateinit var outbox: MaintenanceOutbox
     private lateinit var repository: MaintenanceRepository
     private var pushRequests = 0
+    /** El dispositivo está en el corte en vivo de su turno: el canal se queda las tareas. */
+    private var inTheCut = false
+    private val offered = mutableListOf<TaskEventDraft>()
 
     @Before
     fun start() {
@@ -205,6 +212,49 @@ class MaintenanceLayerTest {
         // Con la tarea terminada, nada más: ni otra vez, ni su checklist.
         assertEquals(MaintenanceRuleException.Rule.TASK_NOT_OPEN, rule { repository.completeTask("tk-1", null, null, true, emptyList()) })
         assertEquals(MaintenanceRuleException.Rule.TASK_NOT_OPEN, rule { repository.answerCheckItem("tk-1", "ci-1", null, CheckResult.OK, null) })
+    }
+
+    @Test
+    fun inTheLiveCutATaskGoesThroughItsChannelAndWhatTheChannelDoesNotCarryComesBack() = runBlocking {
+        synchronizer("luis.gil", stock = true).sync()
+        inTheCut = true
+
+        // Dentro del corte, iniciar y completar van por el canal; el checklist, por la API, como siempre.
+        repository.startTask("tk-1")
+        repository.answerCheckItem("tk-1", "ci-1", BigDecimal("5.2"), CheckResult.OK, null)
+        repository.completeTask("tk-1", " Revisado ", "", workComplete = false, defects = listOf(DefectSeverity.HIGH to " Hilo alto "))
+        assertEquals(MaintenancePush.DONE, outbox.push())
+        assertEquals(0 to 0, service.written("POST", "/tk-1/start").size to service.written("POST", "/tk-1/complete").size)
+        assertEquals(1, service.written("PATCH", "/check-items/ci-1").size)
+        assertEquals(listOf(null, TaskCompletion("Revisado", false, listOf(TaskDefect("HIGH", "Hilo alto")))), offered.map { it.completion })
+        assertEquals(listOf("s-1", "tk-1"), offered.first().let { listOf(it.shiftId, it.taskId) })
+        // La cola queda vacía, y lo pintado de memoria sigue: mto-maintenance aún no lo sabe.
+        assertEquals(0, database.maintenanceOutboxDao().count().first())
+        assertEquals(TaskStatus.COMPLETED, repository.task("tk-1").first()!!.summary.status)
+
+        // El servicio dice que no por el canal: vuelve a la cola rechazada, con su código, a la vista.
+        outbox.returned("s-1", offered.last().orderId, "tk-1", offered.last().origin, "TRN-001: Task 1 is CANCELLED")
+        val rejected = database.maintenanceOutboxDao().ofTaskOnce("tk-1").single()
+        assertEquals(listOf("COMPLETE_TASK", "REJECTED", "TRN-001", "Task 1 is CANCELLED"), listOf(rejected.kind, rejected.state, rejected.errorCode, rejected.errorMessage))
+        assertEquals(MaintenancePush.DONE, outbox.push())
+        assertEquals(0, service.written("POST", "/tk-1/complete").size)
+        outbox.discard(rejected.id)
+
+        // El corte se acaba sin que el canal la llevara: vuelve pendiente, se pide una subida y sale por la API, tal como se apuntó.
+        inTheCut = false
+        val pushes = pushRequests
+        outbox.returned("s-1", offered.first().orderId, "tk-1", offered.first().origin, null)
+        assertEquals(pushes + 1, pushRequests)
+        assertEquals(MaintenancePush.DONE, outbox.push())
+        assertEquals("""{"shiftId":"s-1"}""", service.written("POST", "/tk-1/start").single().body)
+
+        // Lo que el canal no sabe llevar (el material) va por la API aunque se esté en el corte.
+        inTheCut = true
+        offered.clear()
+        repository.completeTask("tk-1", null, null, true, emptyList(), listOf(TaskMaterial(repository.materialOptions("cable").first().single(), repository.warehouseOptions.first().single(), BigDecimal("2"))))
+        assertEquals(MaintenancePush.DONE, outbox.push())
+        assertTrue(offered.isEmpty())
+        assertEquals(1, service.written("POST", "/tk-1/complete").size)
     }
 
     @Test
@@ -438,7 +488,7 @@ class MaintenanceLayerTest {
         val client = NetworkModule.apiHttpClient(ApiErrorInterceptor(), CorrelationIdInterceptor(), BearerInterceptor(sessions))
         val retrofit = NetworkModule.retrofit(ApiConfig(server.url("/").toString()), client, NetworkModule.json())
         val api = retrofit.create(MaintenanceApi::class.java)
-        outbox = MaintenanceOutbox(database, api, clock)
+        outbox = MaintenanceOutbox(database, api, clock, TaskEventChannel { draft -> inTheCut.also { if (it) offered += draft } }, MaintenancePushRequester { pushRequests++ })
         val synchronizer = MaintenanceSynchronizer(
             api, database.maintenanceDao(), database.maintenanceOutboxDao(), outbox, database.syncStateDao(), retrofit.create(StockApi::class.java), database.stockDao(),
             LocalDataOwner(database, Dispatchers.Unconfined), sessions, clock,

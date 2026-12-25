@@ -55,8 +55,10 @@ Módulos Gradle; las versiones, en `gradle/libs.versions.toml` y en ningún otro
   corrutinas). Un módulo de JVM a propósito: el plugin de protobuf genera sin depender del de Android.
   `field_service.proto` es una **copia** del de `mto-field`: un cambio allí se trae aquí. gRPC Kotlin va en la
   1.4.x porque la 1.5 exige Java 17 y los módulos compilan para 11.
-- `:feature:field` — el corte en vivo: `data/FieldLink` (el canal), `data/FieldAndroid.kt` (el servicio en
-  primer plano, los avisos y el módulo de Hilt) y `ui/` (su pantalla). Sus tablas, en `core/database/FieldStore.kt`.
+- `:feature:field` — el corte en vivo: `data/FieldLink` (el canal del equipo), `data/FieldSupervisor` (lo del
+  responsable: abrir, cerrar, ordenar y el tablero), `data/FieldAndroid.kt` (el servicio en primer plano, los avisos
+  y el módulo de Hilt) y `ui/` (su pantalla). Sus tablas, en `core/database/FieldStore.kt`; el puente con la cola
+  de mantenimiento, que es de otro módulo, en `core/database/TaskEvents.kt`.
 - `:feature:inbox` — la bandeja de avisos de `mto-notification` (`Inbox.kt`: la API, la sincronización, el aviso
   del sistema y su planificador; `InboxScreen.kt`). Su tabla, en `core/database/InboxStore.kt`.
 - `:feature:infrastructure` — la consulta de los maestros de `mto-configuration` (`Infrastructure.kt`: la API, la
@@ -198,7 +200,40 @@ añade su `:feature:<módulo>`.
     para `mto-field`, que ata cada uno a quien entró primero con él.
   - Mientras se está en un corte vive `FieldLiveService` (primer plano, uso especial), que solo mantiene el
     proceso; el trabajo es del enlace. Salir de la sesión sale del corte.
-  - Las tareas no pasan por aquí: se inician y se completan por la API de `mto-maintenance` (su cola de salida).
+  - **El dispositivo dice en qué vehículo del turno va y en qué vía está** (`FieldLink.travelIn`,
+    `field_session.vehicleId`/`trackId`): el vehículo viaja en el `Join` (cambiarlo es volver a entrar) y la vía en
+    cada latido (0 es «la única del turno»). Con eso `mto-field` publica su kp como la posición del vehículo. Un
+    vehículo que no es del turno lo dice el servicio con un `EventResult` de secuencia 0 (`VEHICLE_NOT_IN_SHIFT`):
+    se deja de mandar y se dice (`vehicleRefused`).
+  - **Un corte cerrado se olvida** (`forgetPossession`): el siguiente del mismo turno es otro, y sus órdenes se
+    numeran desde el principio.
+- **Una tarea se dice a `mto-maintenance` por un solo camino** (`TaskEvents.kt`): su API, o el canal del corte.
+  - La cola de mantenimiento **ofrece** al canal cada inicio y cada completado (`TaskEventChannel.offer`), y el
+    canal se lo queda solo con el dispositivo dentro del corte de ese turno (sesión activa y corte conocido). Lo que
+    el canal no sabe llevar (un completado con material o con texto de defectos; el checklist) va por la API.
+  - Lo que se queda el canal se guarda como un evento más, con su secuencia, y la misma operación ofrecida dos
+    veces viaja una (`field_event.operationId`, único). La tarea no se relee del servicio hasta que el canal dice
+    cómo fue (`applied`).
+  - **Lo que el canal no lleva vuelve a la cola de mantenimiento, en la misma transacción**
+    (`TaskEventOutcomes.returned`): un no del servicio, rechazado y a la vista con su código, como cualquier otro;
+    y lo que quedó sin llevar al cerrarse el corte, pararse el enlace o salir la persona, pendiente, que sale por
+    la API. Si aun así algo llegara por los dos caminos no se duplica: los dos leen la tarea ante un 409.
+  - **Lo atrasado con tareas sube por `SyncBufferedEvents`**, con su `Join` delante y en orden, antes de seguir en
+    vivo; si acaba sin error, el servicio lo tiene todo. `BACKLOG_PENDING` en vivo no es un no: la tarea sigue por
+    subir, el stream se reabre y desde entonces las tareas van por la subida (`gapped`), que admite el hueco.
+- **Lo del responsable del corte** (`FieldSupervisor`, con `field-supervise`; el tablero, también con `field-watch`).
+  - **Una orden se guarda antes de mandarse** (`field_outgoing`), y su clave es su clave de idempotencia, la misma
+    en cada intento. Se reintenta sola, en su orden, pero **solo durante `FieldTimings.orderTtl`** (dos minutos):
+    pasado ese plazo queda rechazada a la vista (`EXPIRED`) y no sale. Un desalojo emitido una hora tarde es otra
+    decisión, y la toma una persona.
+  - **Abrir y cerrar no se guardan**: son de quien está delante y con cobertura. «Ya no está abierto» al cerrar es
+    estar cerrado (la respuesta perdida de un intento anterior); con equipos en la vía el servicio dice cuáles
+    (`POSSESSION_NOT_ALL_CLEAR`) y solo se cierra a la fuerza con su motivo.
+  - **El tablero no se guarda en la base**: es un `Flow` que vive mientras la pantalla lo mira (la excepción a
+    «las pantallas leen de la base»: es lo que hay ahora, y viejo no vale). Sin conexión se enseña el último con
+    su hora; se acaba cuando el corte se cierra o sin permiso.
+  - El dispositivo conoce el corte de un turno (`field_session.possessionId`) cuando lo abre o cuando entra en su
+    canal (`Welcome`): `mto-field` no tiene cómo preguntarlo.
 - **Los avisos se preguntan, no se empujan** (`InboxSynchronizer`): no hay push. La bandeja se trae al entrar, al
   abrirla y cada 15 minutos con red (el mínimo de WorkManager), y lo nuevo sin leer sale como aviso del sistema
   **una vez** (`inbox_item.notified`, que solo sabe el dispositivo; la primera vez no suena nada de lo que ya
@@ -271,8 +306,11 @@ Robolectric), `ProductionLayerTest` (producción de punta a punta: Retrofit cont
 base de verdad; se comprueba lo que queda en el dispositivo y lo que se pidió; el gateway simulado se cae,
 pierde la respuesta de una escritura ya aplicada y rechaza, y así se prueba la cola de salida: una vez, en orden,
 con su clave, y lo rechazado con su motivo), `MaintenanceLayerTest` (lo mismo contra un `mto-maintenance`
-simulado, que como el de verdad no repite un inicio ni un completado), `FieldLayerTest` (el stub de verdad contra
-un `mto-field` simulado en proceso: órdenes, acuses, cortes de red, reanudación y cada cierre), `InboxLayerTest`
+simulado, que como el de verdad no repite un inicio ni un completado; y lo que el canal del corte se queda y
+devuelve), `FieldLayerTest` (el stub de verdad contra
+un `mto-field` simulado en proceso: órdenes, acuses, cortes de red, reanudación y cada cierre; el responsable, que
+abre, ordena una vez aunque la respuesta se pierda, mira el tablero y cierra; el vehículo y la vía; y las tareas
+por el canal, con lo atrasado subido en orden), `InboxLayerTest`
 (la bandeja: lo nuevo suena una vez, lo leído sin cobertura sube después), `InfrastructureLayerTest` (la
 infraestructura contra un `mto-configuration` simulado: lo de siempre al momento, un paquete cuando se pide y
 filtrado por su id, lo que queda en el dispositivo, la búsqueda, una descarga a medias que no borra nada, quitar

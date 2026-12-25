@@ -43,10 +43,13 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.alejandro.mtomobile.core.designsystem.MtoChoice
 import com.alejandro.mtomobile.core.designsystem.MtoFieldTitle
 import com.alejandro.mtomobile.core.designsystem.MtoStatusBar
 import com.alejandro.mtomobile.core.designsystem.MtoTopBar
 import com.alejandro.mtomobile.feature.field.R
+import com.alejandro.mtomobile.feature.field.data.FieldBoardEnd
+import com.alejandro.mtomobile.feature.field.data.FieldKinds
 import com.alejandro.mtomobile.feature.field.data.FieldLinkState
 import com.alejandro.mtomobile.feature.field.data.FieldStop
 import com.alejandro.mtomobile.feature.field.data.FieldWait
@@ -70,7 +73,10 @@ fun FieldScreen(onBack: () -> Unit, viewModel: FieldViewModel = hiltViewModel())
             if (state.loading) {
                 CircularProgressIndicator(Modifier.align(Alignment.Center))
             } else {
-                FieldContent(state, FieldActions(viewModel::onJoin, viewModel::onLeave, viewModel::onAcknowledge, viewModel::onClearOfTrack, viewModel::onKp))
+                FieldContent(state, FieldActions(
+                        viewModel::onJoin, viewModel::onLeave, viewModel::onAcknowledge, viewModel::onClearOfTrack, viewModel::onKp, viewModel::onTravel,
+                        viewModel::onOpen, viewModel::onClose, viewModel::onMessage, viewModel::onEvacuate, viewModel::onWindow, viewModel::onDiscard, viewModel::onNoticeSeen,
+                    ))
             }
         }
     }
@@ -82,6 +88,14 @@ internal data class FieldActions(
     val onAcknowledge: (String, Boolean, String) -> Unit = { _, _, _ -> },
     val onClearOfTrack: (Boolean) -> Unit = {},
     val onKp: (String) -> Unit = {},
+    val onTravel: (String?, String?) -> Unit = { _, _ -> },
+    val onOpen: () -> Unit = {},
+    val onClose: (Boolean, String) -> Unit = { _, _ -> },
+    val onMessage: (String) -> Unit = {},
+    val onEvacuate: (String, Instant?) -> Unit = { _, _ -> },
+    val onWindow: (Instant) -> Unit = {},
+    val onDiscard: (String) -> Unit = {},
+    val onNoticeSeen: () -> Unit = {},
 )
 
 @Composable
@@ -133,10 +147,12 @@ internal fun FieldContent(state: FieldUiState, actions: FieldActions = FieldActi
     Column(Modifier.fillMaxSize()) {
         MtoStatusBar(linkText(state), warn = state.joined && state.link != FieldLinkState.Live || state.link is FieldLinkState.Stopped)
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            if (!state.allowed) {
+            if (!state.allowed && !state.console.watch) {
                 Text(stringResource(R.string.field_not_allowed), style = MaterialTheme.typography.bodyLarge)
                 return@Column
             }
+            if (state.console.watch) Console(state, actions, now)
+            if (!state.allowed) return@Column
             // El desalojo sin acusar, lo primero y en rojo.
             state.evacuation?.let { order ->
                 Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer), modifier = Modifier.fillMaxWidth()) {
@@ -166,6 +182,7 @@ internal fun FieldContent(state: FieldUiState, actions: FieldActions = FieldActi
                     kp, { kp = it; actions.onKp(it) }, label = { Text(stringResource(R.string.field_kp)) }, supportingText = { Text(stringResource(R.string.field_kp_hint)) },
                     singleLine = true, modifier = Modifier.fillMaxWidth(),
                 )
+                Travel(state, actions)
                 OutlinedButton(onClick = { leaving = true }, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.field_leave)) }
             } else {
                 Text(stringResource(R.string.field_intro), style = MaterialTheme.typography.bodyMedium)
@@ -179,6 +196,245 @@ internal fun FieldContent(state: FieldUiState, actions: FieldActions = FieldActi
             }
         }
     }
+}
+
+/** En qué vehículo del turno va el dispositivo y en qué vía está: con eso su kp es la posición del vehículo en la flota. */
+@Composable
+private fun Travel(state: FieldUiState, actions: FieldActions) {
+    if (state.vehicles.isEmpty()) return
+    MtoFieldTitle(stringResource(R.string.field_vehicle))
+    Text(stringResource(R.string.field_vehicle_hint), style = MaterialTheme.typography.bodySmall)
+    if (state.vehicleRefused) Text(stringResource(R.string.field_vehicle_refused), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+    MtoChoice(stringResource(R.string.field_vehicle_none), state.vehicleId == null) { actions.onTravel(null, state.trackId) }
+    state.vehicles.forEach { vehicle -> MtoChoice(vehicle.label, state.vehicleId == vehicle.id) { actions.onTravel(vehicle.id, state.trackId) } }
+    // Con una sola vía el servicio ya sabe cuál es.
+    if (state.vehicleId != null && state.tracks.size > 1) {
+        MtoFieldTitle(stringResource(R.string.field_track))
+        state.tracks.forEach { track -> MtoChoice(track.label, state.trackId == track.id) { actions.onTravel(state.vehicleId, track.id) } }
+    }
+}
+
+/** Lo del responsable: abrir el corte, sus órdenes, el tablero y cerrarlo. Quien solo mira ve el tablero. */
+@Composable
+private fun Console(state: FieldUiState, actions: FieldActions, now: () -> Instant) {
+    val console = state.console
+    var messaging by remember { mutableStateOf(false) }
+    var evacuating by remember { mutableStateOf(false) }
+    var windowing by remember { mutableStateOf(false) }
+    var closing by remember { mutableStateOf(false) }
+
+    if (messaging) {
+        var text by rememberSaveable { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { messaging = false },
+            title = { Text(stringResource(R.string.field_sup_message)) },
+            text = { OutlinedTextField(text, { text = it }, label = { Text(stringResource(R.string.field_sup_message_text)) }, minLines = 2, modifier = Modifier.fillMaxWidth()) },
+            confirmButton = { TextButton(onClick = { messaging = false; actions.onMessage(text) }, enabled = text.isNotBlank()) { Text(stringResource(R.string.field_send)) } },
+            dismissButton = { TextButton(onClick = { messaging = false }) { Text(stringResource(R.string.field_cancel)) } },
+        )
+    }
+    if (evacuating) {
+        var reason by rememberSaveable { mutableStateOf("") }
+        var minutes by rememberSaveable { mutableStateOf("10") }
+        val within = minutes.trim().toLongOrNull()?.takeIf { it in 0..600 }
+        AlertDialog(
+            onDismissRequest = { evacuating = false },
+            title = { Text(stringResource(R.string.field_sup_evacuate)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(stringResource(R.string.field_sup_evacuate_confirm))
+                    OutlinedTextField(reason, { reason = it }, label = { Text(stringResource(R.string.field_sup_evacuate_reason)) }, minLines = 2, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(
+                        minutes, { minutes = it }, label = { Text(stringResource(R.string.field_sup_evacuate_minutes)) }, singleLine = true,
+                        isError = minutes.isNotBlank() && within == null, modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            },
+            // Un desalojo sin motivo no se da; sin plazo, sí: es «ya».
+            confirmButton = {
+                TextButton(
+                    onClick = { evacuating = false; actions.onEvacuate(reason, within?.let { now().plusMillis(state.clockOffset).plusSeconds(it * 60) }) },
+                    enabled = reason.isNotBlank() && (minutes.isBlank() || within != null),
+                ) { Text(stringResource(R.string.field_sup_evacuate_send), color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = { TextButton(onClick = { evacuating = false }) { Text(stringResource(R.string.field_cancel)) } },
+        )
+    }
+    if (windowing) {
+        var time by rememberSaveable { mutableStateOf("") }
+        val endsAt = parseClockTime(time, now(), ZoneId.systemDefault())
+        AlertDialog(
+            onDismissRequest = { windowing = false },
+            title = { Text(stringResource(R.string.field_sup_window)) },
+            text = {
+                OutlinedTextField(
+                    time, { time = it }, label = { Text(stringResource(R.string.field_sup_window_time)) }, supportingText = { Text(stringResource(R.string.field_sup_window_hint)) },
+                    singleLine = true, isError = time.isNotBlank() && endsAt == null, modifier = Modifier.fillMaxWidth(),
+                )
+            },
+            confirmButton = { TextButton(onClick = { windowing = false; endsAt?.let(actions.onWindow) }, enabled = endsAt != null) { Text(stringResource(R.string.field_send)) } },
+            dismissButton = { TextButton(onClick = { windowing = false }) { Text(stringResource(R.string.field_cancel)) } },
+        )
+    }
+    // Cerrar con equipos aún en la vía: el servicio dice quiénes, y solo se cierra a la fuerza con su motivo.
+    val pendingTeams = console.notice?.takeIf { it.kind == FieldNoticeKind.NOT_ALL_CLEAR }
+    if (pendingTeams != null) {
+        var reason by rememberSaveable { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = actions.onNoticeSeen,
+            title = { Text(stringResource(R.string.field_sup_force)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(stringResource(R.string.field_sup_force_teams, pendingTeams.detail.orEmpty()))
+                    OutlinedTextField(reason, { reason = it }, label = { Text(stringResource(R.string.field_sup_force_reason)) }, minLines = 2, modifier = Modifier.fillMaxWidth())
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { actions.onClose(true, reason) }, enabled = reason.isNotBlank()) { Text(stringResource(R.string.field_sup_force_send), color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = { TextButton(onClick = actions.onNoticeSeen) { Text(stringResource(R.string.field_cancel)) } },
+        )
+    } else if (closing) {
+        AlertDialog(
+            onDismissRequest = { closing = false },
+            title = { Text(stringResource(R.string.field_sup_close)) },
+            text = { Text(stringResource(R.string.field_sup_close_confirm)) },
+            confirmButton = { TextButton(onClick = { closing = false; actions.onClose(false, "") }) { Text(stringResource(R.string.field_sup_close_send)) } },
+            dismissButton = { TextButton(onClick = { closing = false }) { Text(stringResource(R.string.field_cancel)) } },
+        )
+    }
+
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            MtoFieldTitle(stringResource(R.string.field_sup_title))
+            console.notice?.takeIf { it.kind != FieldNoticeKind.NOT_ALL_CLEAR }?.let { notice ->
+                val text = when (notice.kind) {
+                    FieldNoticeKind.NO_ANSWER -> stringResource(R.string.field_sup_no_answer)
+                    FieldNoticeKind.ALREADY_OPEN -> stringResource(R.string.field_sup_already_open)
+                    else -> stringResource(R.string.field_sup_refused, reasonText(notice.detail))
+                }
+                Text(text, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
+            }
+            if (!console.open) {
+                Text(stringResource(if (console.supervise) R.string.field_sup_closed_intro else R.string.field_sup_watch_intro), style = MaterialTheme.typography.bodyMedium)
+                if (console.supervise) {
+                    Button(onClick = actions.onOpen, enabled = !console.busy, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.field_sup_open)) }
+                }
+            } else {
+                // Quien no está en el canal del equipo también ve cuánto queda.
+                if (!state.joined) state.endsAt?.let { Countdown(it, state.clockOffset, now) }
+                Board(console)
+                if (console.supervise) {
+                    Button(
+                        onClick = { evacuating = true }, modifier = Modifier.fillMaxWidth(),
+                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                    ) { Text(stringResource(R.string.field_sup_evacuate)) }
+                    OutlinedButton(onClick = { messaging = true }, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.field_sup_message)) }
+                    OutlinedButton(onClick = { windowing = true }, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.field_sup_window)) }
+                    OutlinedButton(onClick = { closing = true }, enabled = !console.busy, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.field_sup_close)) }
+                }
+            }
+            if (console.sent.isNotEmpty()) MtoFieldTitle(stringResource(R.string.field_sup_sent))
+            console.sent.forEach { order -> SentRow(order, actions) }
+        }
+    }
+}
+
+/** El tablero: cada equipo con cómo está, y cada desalojo con quién falta por acusarlo. */
+@Composable
+private fun Board(console: FieldConsole) {
+    val state = console.board
+    val board = state.board
+    val status = when {
+        state.ended == FieldBoardEnd.CLOSED -> stringResource(R.string.field_stop_closed)
+        state.ended == FieldBoardEnd.NOT_ALLOWED -> stringResource(R.string.field_board_not_allowed)
+        state.live -> null
+        board != null -> stringResource(R.string.field_board_stale, formatTime(Instant.ofEpochMilli(board.receivedAt)))
+        else -> stringResource(R.string.field_state_connecting)
+    }
+    status?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.tertiary) }
+    if (board == null) return
+    Text(
+        if (board.allClear) stringResource(R.string.field_board_all_clear) else stringResource(R.string.field_board_on_track, board.teams.count { !it.clearOfTrack }),
+        style = MaterialTheme.typography.titleMedium, color = if (board.allClear) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+    )
+    board.teams.forEachIndexed { index, team ->
+        if (index > 0) HorizontalDivider()
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            val liveness = stringResource(
+                when (team.liveness) {
+                    "CONNECTED" -> R.string.field_board_connected
+                    "STALE" -> R.string.field_board_stale_team
+                    "DISCONNECTED" -> R.string.field_board_disconnected
+                    else -> R.string.field_board_unknown
+                },
+            )
+            Text(
+                "${team.teamCode} · $liveness", style = MaterialTheme.typography.titleSmall,
+                color = if (team.liveness == "CONNECTED") MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.error,
+            )
+            val details = listOfNotNull(
+                team.kp.takeIf(String::isNotBlank)?.let { stringResource(R.string.field_board_kp, it) },
+                team.batteryPct.takeIf { it > 0 }?.let { stringResource(R.string.field_board_battery, it) },
+                team.lastSeen?.let { stringResource(R.string.field_board_seen, formatTime(Instant.ofEpochMilli(it))) },
+            )
+            if (details.isNotEmpty()) Text(details.joinToString(" · "), style = MaterialTheme.typography.bodySmall)
+            Text(
+                stringResource(if (team.clearOfTrack) R.string.field_board_clear else R.string.field_board_not_clear), style = MaterialTheme.typography.bodySmall,
+                color = if (team.clearOfTrack) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.tertiary,
+            )
+        }
+    }
+    // De las órdenes, la que pide acuse: el desalojo.
+    board.commands.filter { it.kind == "EVACUATE_NOW" }.forEach { command ->
+        HorizontalDivider()
+        Text(
+            listOfNotNull(command.issuedAt?.let { formatTime(Instant.ofEpochMilli(it)) }, stringResource(R.string.field_evacuate_title)).joinToString(" · "),
+            style = MaterialTheme.typography.titleSmall,
+        )
+        if (command.pending.isEmpty()) {
+            Text(stringResource(R.string.field_board_all_acked), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+        } else {
+            Text(stringResource(R.string.field_board_pending, command.pending.joinToString(", ")), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
+        }
+        if (command.ackedBy.isNotEmpty()) Text(stringResource(R.string.field_board_acked, command.ackedBy.joinToString(", ")), style = MaterialTheme.typography.bodySmall)
+        // En cola: aún no ha salido hacia ese equipo, que no está conectado.
+        if (command.queuedFor.isNotEmpty()) {
+            Text(stringResource(R.string.field_board_queued, command.queuedFor.joinToString(", ")), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+        }
+    }
+}
+
+@Composable
+private fun SentRow(order: FieldSentOrder, actions: FieldActions) {
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        val title = when (order.kind) {
+            FieldOrderKind.EVACUATE -> stringResource(R.string.field_evacuate_title)
+            FieldOrderKind.WINDOW -> order.deadline?.let { stringResource(R.string.field_window_changed, formatTime(it)) } ?: stringResource(R.string.field_window_title)
+            FieldOrderKind.MESSAGE -> stringResource(R.string.field_sup_message)
+        }
+        Text("${formatTime(order.createdAt)} · $title", style = MaterialTheme.typography.titleSmall)
+        order.text?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
+        when (order.state) {
+            FieldKinds.APPLIED -> Text(stringResource(R.string.field_sup_sent_ok), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+            FieldKinds.PENDING -> Text(stringResource(R.string.field_sup_sent_pending), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.tertiary)
+            else -> {
+                Text(stringResource(R.string.field_sup_sent_failed, reasonText(order.reason)), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                TextButton(onClick = { actions.onDiscard(order.key) }) { Text(stringResource(R.string.field_sup_discard)) }
+            }
+        }
+    }
+}
+
+/** El motivo de un no del servicio, dicho; el que no se conoce, tal cual. */
+@Composable
+private fun reasonText(reason: String?): String = when (reason) {
+    "EXPIRED" -> stringResource(R.string.field_reason_expired)
+    "POSSESSION_NOT_OPEN", "POSSESSION_NOT_FOUND" -> stringResource(R.string.field_stop_closed)
+    "PERMISSION_DENIED" -> stringResource(R.string.field_board_not_allowed)
+    "SIGNED_OUT" -> stringResource(R.string.field_stop_signed_out)
+    null -> ""
+    else -> reason
 }
 
 /** Lo que queda de corte, con la hora del servidor: el reloj del dispositivo puede ir mal. */

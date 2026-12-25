@@ -1,5 +1,6 @@
 package com.alejandro.mtomobile.core.database
 
+import androidx.room.ColumnInfo
 import androidx.room.Dao
 import androidx.room.Entity
 import androidx.room.Index
@@ -36,6 +37,32 @@ data class FieldSessionEntity(
     val lastCommandSequence: Long = 0,
     /** El equipo dijo que está fuera de la vía. */
     val clearOfTrack: Boolean = false,
+    /** El vehículo del turno en el que va el dispositivo (id de mto-resources): con él, su kp es la posición del vehículo. */
+    val vehicleId: String? = null,
+    /** La vía en la que está (id de mto-configuration). Sin ella, la única del turno. */
+    val trackId: Long? = null,
+    /** El servicio dijo que ese vehículo no es de este turno: se dice una vez, y se elige otro. */
+    @ColumnInfo(defaultValue = "0") val vehicleRefused: Boolean = false,
+)
+
+/**
+ * Una orden que el supervisor da desde este dispositivo: un mensaje, un cambio de ventana o el desalojo. Su
+ * clave es su clave de idempotencia: nace con la orden y viaja en cada intento, así que repetirla no la duplica.
+ */
+@Entity(tableName = "field_outgoing", indices = [Index("shiftId")])
+data class FieldOutgoingEntity(
+    @PrimaryKey val key: String,
+    val shiftId: String,
+    val possessionId: String,
+    /** `EVACUATE`, `MESSAGE`, `WINDOW`. */
+    val kind: String,
+    val text: String?,
+    /** En un desalojo, para cuándo hay que estar fuera; en un cambio de ventana, el nuevo final. */
+    val deadline: Long?,
+    val createdAt: Long,
+    /** `PENDING` (aún no ha llegado al servicio), `APPLIED` (emitida), `REJECTED`. */
+    val state: String = "PENDING",
+    val reason: String? = null,
 )
 
 /** Una orden recibida: un desalojo, un mensaje del supervisor o un cambio de ventana. */
@@ -56,21 +83,28 @@ data class FieldCommandEntity(
     val accepted: Boolean? = null,
 )
 
-/** Lo que el dispositivo dice a mto-field: un acuse o un «fuera de vía». Su clave es su secuencia. */
-@Entity(tableName = "field_event", indices = [Index("shiftId")])
+/** Lo que el dispositivo dice a mto-field: un acuse, un «fuera de vía» o una tarea iniciada o completada. Su clave es su secuencia. */
+@Entity(tableName = "field_event", indices = [Index("shiftId"), Index("operationId", unique = true)])
 data class FieldEventEntity(
     @PrimaryKey val sequence: Long,
     val shiftId: String,
-    /** `ACK`, `CLEAR_OF_TRACK`. */
+    /** `ACK`, `CLEAR_OF_TRACK`, `TASK_STARTED`, `TASK_COMPLETED`. */
     val kind: String,
     val commandId: String? = null,
     val accepted: Boolean? = null,
     val reason: String? = null,
     val earthingRemoved: Boolean? = null,
     val occurredAt: Long,
-    /** `PENDING` (el servicio aún no lo tiene), `APPLIED`, `REJECTED`. */
+    /** `PENDING` (el servicio aún no lo tiene), `APPLIED`, `REJECTED`, `RETURNED` (una tarea devuelta a la cola de mantenimiento). */
     val state: String = "PENDING",
     val resultReason: String? = null,
+    /** De una tarea: su orden, ella, lo que se anotó al completarla (JSON) y la operación de mantenimiento de la que salió. */
+    val orderId: String? = null,
+    val taskId: String? = null,
+    val detail: String? = null,
+    val origin: String? = null,
+    /** La operación de mantenimiento: una sola vez en el canal, aunque se ofrezca dos. */
+    val operationId: Long? = null,
 )
 
 @Dao
@@ -134,6 +168,23 @@ abstract class FieldDao {
     @Query("SELECT * FROM field_event WHERE shiftId = :shiftId ORDER BY sequence DESC")
     abstract fun events(shiftId: String): Flow<List<FieldEventEntity>>
 
+    @Query("SELECT * FROM field_event WHERE sequence = :sequence")
+    abstract suspend fun event(sequence: Long): FieldEventEntity?
+
+    /** Un evento subido por `SyncBufferedEvents`: el servicio lo tiene, y deja de estar por subir. */
+    @Query("UPDATE field_event SET state = 'APPLIED' WHERE sequence = :sequence AND state = 'PENDING'")
+    abstract suspend fun markStoredOne(sequence: Long)
+
+    @Query("SELECT COUNT(*) FROM field_event WHERE operationId = :operationId")
+    abstract suspend fun eventsOfOperation(operationId: Long): Int
+
+    /** Las tareas que el canal se quedó y aún no ha llevado. */
+    @Query("SELECT * FROM field_event WHERE shiftId = :shiftId AND state = 'PENDING' AND taskId IS NOT NULL ORDER BY sequence")
+    abstract suspend fun pendingTaskEvents(shiftId: String): List<FieldEventEntity>
+
+    @Query("SELECT * FROM field_event WHERE shiftId = :shiftId AND state = 'PENDING' ORDER BY sequence")
+    abstract suspend fun pendingEventsOnce(shiftId: String): List<FieldEventEntity>
+
     @Query("UPDATE field_event SET state = :state, resultReason = :reason WHERE sequence = :sequence")
     abstract suspend fun resolveEvent(sequence: Long, state: String, reason: String?)
 
@@ -143,4 +194,23 @@ abstract class FieldDao {
 
     @Query("SELECT COUNT(*) FROM field_event WHERE state = 'PENDING'")
     abstract fun pendingEventCount(): Flow<Int>
+
+    /** El corte de un turno se cerró: el siguiente es otro, con su propia numeración de órdenes. */
+    @Query("UPDATE field_session SET possessionId = NULL, lastCommandSequence = 0, clearOfTrack = 0, endsAt = NULL WHERE shiftId = :shiftId")
+    abstract suspend fun forgetPossession(shiftId: String)
+
+    @Insert abstract suspend fun insertOutgoing(order: FieldOutgoingEntity)
+
+    @Query("SELECT * FROM field_outgoing WHERE shiftId = :shiftId ORDER BY createdAt DESC, rowid DESC")
+    abstract fun outgoing(shiftId: String): Flow<List<FieldOutgoingEntity>>
+
+    /** Lo que falta por emitir, en el orden en que se dio. */
+    @Query("SELECT * FROM field_outgoing WHERE state = 'PENDING' ORDER BY createdAt, rowid")
+    abstract suspend fun pendingOutgoing(): List<FieldOutgoingEntity>
+
+    @Query("UPDATE field_outgoing SET state = :state, reason = :reason WHERE `key` = :key")
+    abstract suspend fun resolveOutgoing(key: String, state: String, reason: String?)
+
+    @Query("DELETE FROM field_outgoing WHERE `key` = :key AND state != 'APPLIED'")
+    abstract suspend fun discardOutgoing(key: String)
 }
