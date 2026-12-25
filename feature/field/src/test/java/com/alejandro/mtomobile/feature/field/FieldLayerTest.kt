@@ -15,6 +15,7 @@ import com.alejandro.mtofield.grpc.v1.OpenPossessionRequest
 import com.alejandro.mtofield.grpc.v1.Possession
 import com.alejandro.mtofield.grpc.v1.PossessionBoard
 import com.alejandro.mtofield.grpc.v1.SupervisorMessage
+import com.alejandro.mtofield.grpc.v1.SyncResult
 import com.alejandro.mtofield.grpc.v1.TeamMessage
 import com.alejandro.mtofield.grpc.v1.TeamState
 import com.alejandro.mtofield.grpc.v1.WatchPossessionBoardRequest
@@ -28,6 +29,10 @@ import com.alejandro.mtomobile.core.auth.oidc.TokenResult
 import com.alejandro.mtomobile.core.auth.store.TokenStore
 import com.alejandro.mtomobile.core.database.FieldCommandEntity
 import com.alejandro.mtomobile.core.database.MtoDatabase
+import com.alejandro.mtomobile.core.database.TaskCompletion
+import com.alejandro.mtomobile.core.database.TaskDefect
+import com.alejandro.mtomobile.core.database.TaskEventDraft
+import com.alejandro.mtomobile.core.database.TaskEventOutcomes
 import com.alejandro.mtomobile.feature.field.data.FieldAlerts
 import com.alejandro.mtomobile.feature.field.data.FieldAnswer
 import com.alejandro.mtomobile.feature.field.data.FieldBoardEnd
@@ -101,6 +106,9 @@ class FieldLayerTest {
     private val alerts = CopyOnWriteArrayList<FieldCommandEntity>()
     private val presence = CopyOnWriteArrayList<String>()
     private var tokenSerial = 0
+    /** Lo que el canal le dice a la cola de mantenimiento. */
+    private val tasksApplied = CopyOnWriteArrayList<String>()
+    private val tasksReturned = CopyOnWriteArrayList<Triple<String, String, String?>>()
     private lateinit var database: MtoDatabase
     private lateinit var link: FieldLink
     private lateinit var supervisor: FieldSupervisor
@@ -128,7 +136,14 @@ class FieldLayerTest {
                 override fun onJoined() { presence += "joined" }
                 override fun onLeft() { presence += "left" }
             },
-            FieldDeviceInfo { 87 }, timings, scope,
+            FieldDeviceInfo { 87 }, timings,
+            {
+                object : TaskEventOutcomes {
+                    override suspend fun applied(shiftId: String, orderId: String, taskId: String) { tasksApplied += taskId }
+                    override suspend fun returned(shiftId: String, orderId: String, taskId: String, origin: String, reason: String?) { tasksReturned += Triple(taskId, origin, reason) }
+                }
+            },
+            scope,
         )
     }
 
@@ -433,6 +448,76 @@ class FieldLayerTest {
     }
 
     @Test
+    fun tasksGoThroughTheChannelInTheCutTheBacklogIsUploadedInOrderAndWhatIsNotCarriedGoesBack() = runBlocking {
+        fun started(operation: Long, task: String) = TaskEventDraft(operation, "s-1", "o-1", task, now.toEpochMilli(), "START_TASK\n{}")
+        fun completed(operation: Long, task: String) =
+            TaskEventDraft(operation, "s-1", "o-1", task, now.toEpochMilli(), "COMPLETE_TASK\n{}", TaskCompletion("Revisado", false, listOf(TaskDefect("HIGH", "Hilo alto"))))
+
+        // Fuera del corte el canal no se queda nada: la tarea va por la API de mantenimiento.
+        assertFalse(link.offer(started(1, "tk-1")))
+        link.join("s-1", "SH-000001")
+        await { link.state.value == FieldLinkState.Live }
+
+        // Dentro, sí: sale en vivo con su secuencia, y la misma operación ofrecida dos veces viaja una.
+        assertTrue(link.offer(started(1, "tk-1")))
+        assertTrue(link.offer(started(1, "tk-1")))
+        assertTrue(link.offer(completed(2, "tk-1")))
+        await { tasksApplied.size == 2 }
+        val live = service.events()
+        assertEquals(listOf(1L, 2L), live.map { it.sequence })
+        assertEquals("o-1" to "tk-1", live[0].taskStarted.let { it.orderId to it.taskId })
+        val completion = live[1].taskCompleted
+        assertEquals(listOf("tk-1", "Revisado", "false", "DEFECT_SEVERITY_HIGH", "Hilo alto"), listOf(completion.taskId, completion.notes, completion.workComplete.toString(), completion.defectsList.single().severity.name, completion.defectsList.single().description))
+        assertTrue(service.syncs.isEmpty())
+
+        // Sin cobertura se apuntan dos tareas y un acuse. Al volver, lo atrasado sube por `SyncBufferedEvents`, con su
+        // `Join` delante y en orden, antes de seguir en vivo; el resultado de cada una llega por el canal.
+        val order = service.issue(requiresAck = true) { setEvacuateNow(EvacuateNow.newBuilder().setReason("Desalojo")) }
+        await { alerts.size == 1 }
+        service.reachable = false
+        service.cut()
+        await { link.state.value == FieldLinkState.Waiting(FieldWait.NO_NETWORK) }
+        assertTrue(link.offer(started(3, "tk-2")))
+        link.acknowledge(order, accepted = true, reason = null)
+        assertTrue(link.offer(completed(4, "tk-2")))
+        // mto-maintenance dirá que no a la última.
+        service.rejectTasks["tk-2"] = "TRN-001: Task 2 is CANCELLED"
+        service.reachable = true
+        await { tasksReturned.size == 1 && database.fieldDao().pendingEventCount().first() == 0 }
+        val upload = service.syncs.single()
+        assertTrue(upload.first().hasJoin())
+        assertEquals(listOf(3L, 4L, 5L), upload.drop(1).map { it.sequence })
+        assertEquals(1, upload.map { it.deviceId }.toSet().size)
+        // Cada evento, una vez en el servicio.
+        assertEquals(listOf(1L, 2L, 3L, 4L, 5L), service.events().map { it.sequence })
+        // Lo rechazado vuelve a la cola de mantenimiento con su motivo y su operación, una vez.
+        assertEquals(Triple("tk-2", "START_TASK\n{}", "TRN-001: Task 2 is CANCELLED"), tasksReturned.first())
+        await { tasksReturned.size == 2 }
+        assertEquals("COMPLETE_TASK\n{}", tasksReturned[1].second)
+        service.rejectTasks.clear()
+
+        // Al servicio le falta algo por debajo que ya no va a subir: rechaza la tarea en vivo con BACKLOG_PENDING. No es
+        // un no: el stream se reabre y la tarea sube por la subida, que admite el hueco.
+        service.backlogPending = true
+        val joins = service.joins.size
+        assertTrue(link.offer(started(5, "tk-3")))
+        await { service.syncs.size == 2 && tasksApplied.contains("tk-3") }
+        assertTrue(service.joins.size > joins)
+        assertEquals(2, tasksReturned.size)
+        assertEquals(listOf(6L), service.syncs.last().drop(1).map { it.sequence })
+
+        // La persona sale del corte con una tarea sin llevar: vuelve a la cola de mantenimiento, sin motivo, y sale por la API.
+        service.reachable = false
+        service.cut()
+        await { link.state.value == FieldLinkState.Waiting(FieldWait.NO_NETWORK) }
+        assertTrue(link.offer(started(6, "tk-4")))
+        link.leave()
+        assertEquals(Triple("tk-4", "START_TASK\n{}", null), tasksReturned.last())
+        assertEquals(0, database.fieldDao().pendingEventCount().first())
+        assertFalse(link.offer(started(7, "tk-5")))
+    }
+
+    @Test
     fun theCountdownAndTheReasonOfAClosureAreRead() {
         // La hora que escribe el responsable es la próxima vez que el reloj la marque.
         val zone = ZoneOffset.UTC
@@ -497,6 +582,45 @@ class FieldLayerTest {
         @Volatile private var live: Channel<FieldCommand>? = null
 
         fun heartbeats() = received.filter { it.hasHeartbeat() }
+
+        // ---- las tareas y la subida de lo atrasado
+        val syncs = CopyOnWriteArrayList<List<TeamMessage>>()
+        /** Lo que mto-maintenance dirá que no, por tarea. */
+        val rejectTasks = java.util.concurrent.ConcurrentHashMap<String, String>()
+        /** Por el canal vivo no se admite una tarea: hay algo sin subir por debajo. */
+        @Volatile var backlogPending = false
+
+        private fun taskOf(message: TeamMessage): String? = when {
+            message.hasTaskStarted() -> message.taskStarted.taskId
+            message.hasTaskCompleted() -> message.taskCompleted.taskId
+            else -> null
+        }
+
+        /** Guarda un evento una vez y contesta su resultado por la secuencia de órdenes. */
+        private fun store(message: TeamMessage) {
+            if (stored.none { it.sequence == message.sequence }) stored += message
+            if (swallowResults) return
+            val refusal = taskOf(message)?.let { rejectTasks[it] }
+            issue {
+                setEventResult(
+                    EventResult.newBuilder().setSequence(message.sequence).apply {
+                        if (refusal == null) setOutcome(EventResult.Outcome.APPLIED) else setOutcome(EventResult.Outcome.REJECTED).setReason(refusal)
+                    },
+                )
+            }
+        }
+
+        override suspend fun syncBufferedEvents(requests: Flow<TeamMessage>): SyncResult {
+            if (!reachable) throw StatusException(Status.UNAVAILABLE)
+            val messages = ArrayList<TeamMessage>()
+            requests.collect { messages += it }
+            if (messages.firstOrNull()?.hasJoin() != true) throw StatusException(Status.FAILED_PRECONDITION.withDescription("JOIN_REQUIRED"))
+            val events = messages.drop(1)
+            if (events.zipWithNext().any { (a, b) -> b.sequence <= a.sequence }) throw StatusException(Status.INVALID_ARGUMENT.withDescription("OUT_OF_ORDER"))
+            syncs += messages
+            events.forEach(::store)
+            return SyncResult.newBuilder().setLastAppliedSequence(stored.maxOfOrNull { it.sequence } ?: 0).setApplied(events.size).build()
+        }
 
         // ---- lo del responsable
         val opened = CopyOnWriteArrayList<OpenPossessionRequest>()
@@ -617,10 +741,11 @@ class FieldLayerTest {
                             }
                         }
                         message.sequence > 0 -> {
-                            // Lo repetido se descarta por (dispositivo, secuencia).
-                            if (stored.none { it.sequence == message.sequence }) stored += message
-                            if (!swallowResults) {
-                                issue { setEventResult(EventResult.newBuilder().setSequence(message.sequence).setOutcome(EventResult.Outcome.APPLIED)) }
+                            if (backlogPending && taskOf(message) != null) {
+                                issue { setEventResult(EventResult.newBuilder().setSequence(message.sequence).setOutcome(EventResult.Outcome.REJECTED).setReason("BACKLOG_PENDING: upload #${message.sequence} leaves a gap")) }
+                            } else {
+                                // Lo repetido se descarta por (dispositivo, secuencia).
+                                store(message)
                             }
                         }
                     }

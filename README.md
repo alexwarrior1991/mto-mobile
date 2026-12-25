@@ -17,7 +17,7 @@ servicios; aquí solo se evita ofrecer lo que va a fallar.
 | 2 | Producción en escritura sin cobertura: crear un parte, quién trabajó, vehículos, avance (elementos y metros de un cantón), material, notas y enviar, con su cola de salida | hecha |
 | 3 | Encargado: aprobar y rechazar partes (también sin cobertura), y el avance por vía con su tira | hecha |
 | 4 | Mantenimiento: mis turnos con sus tareas sin cobertura; iniciar y cerrar el turno; iniciar y completar una tarea, con su checklist, sus defectos y su material; registrar un defecto o una inspección sobre un activo | hecha |
-| 5 | `mto-field`: el canal en vivo del corte por gRPC, con la pantalla apagada: mensajes del supervisor, desalojo con acuse, «fuera de vía», kp y cuenta atrás | hecha (sin probar en un dispositivo) |
+| 5 | `mto-field`: el canal en vivo del corte por gRPC, con la pantalla apagada: mensajes del supervisor, desalojo con acuse, «fuera de vía», kp y cuenta atrás; el responsable abre y cierra el corte, da sus órdenes y ve el tablero; el vehículo y la vía del dispositivo; las tareas por el canal mientras se está en el corte | hecha (sin probar en un dispositivo) |
 | 6 | Avisos: la bandeja de `mto-notification` en el móvil, con aviso del sistema de lo nuevo (preguntando, sin push). Publicación: variante firmada con R8 y su flujo por etiqueta | hecha (el push de verdad, pendiente de decidir) |
 
 | 7 | Infraestructura de consulta: paquetes, estaciones, vías, perfiles, seccionadores, aisladores y accesos de `mto-configuration` en el dispositivo, con el esquema de cada vía y la sección de cada perfil dibujados, en teléfono y en tableta | hecha (sin probar en un dispositivo) |
@@ -193,9 +193,31 @@ Los pasos 3 a 5 se hacen una vez por emulador; el 1, cada vez: el cambio solo se
 "$SDK/emulator/emulator.exe" -avd mto -writable-system -no-snapshot-load -gpu swiftshader_indirect
 ```
 
-En un **dispositivo real** no hay fichero de hosts que tocar: su DNS (el del router, por ejemplo) tiene que
-resolver `auth.mto.local` a la IP de tu máquina, y `mto.apiBaseUrl` y `mto.fieldHost` (abajo) llevan esa IP
-en vez de `10.0.2.2`.
+#### En un móvil de verdad (más rápido que el emulador)
+
+Con el teléfono por USB, Android Studio instala cada cambio en segundos, y los de Compose se ven al momento
+(Live Edit):
+
+1. En el teléfono: **Ajustes > Acerca del teléfono**, siete toques en «Número de compilación»; después
+   **Opciones de desarrollador > Depuración USB** (o «Depuración inalámbrica», Android 11 o posterior).
+2. Conéctalo y acéptale la huella a tu máquina. Sale arriba, en la lista de dispositivos, en vez del emulador.
+3. Lo que el teléfono tiene que alcanzar de tu máquina. El gateway y `mto-field` pueden ir por el propio cable:
+
+   ```bash
+   "$SDK/platform-tools/adb.exe" reverse tcp:8090 tcp:8090
+   ```
+
+   ```bash
+   "$SDK/platform-tools/adb.exe" reverse tcp:9094 tcp:9094
+   ```
+
+   y entonces, en `local.properties`, `mto.apiBaseUrl=http://localhost:8090` y `mto.fieldHost=localhost`. Se
+   repiten cada vez que se reconecta el teléfono. Sin cable (o sin `reverse`), esas dos propiedades llevan la
+   IP de tu máquina en la wifi.
+4. **Keycloak no va por ahí**: el emisor de los tokens es `auth.mto.local`, y en un teléfono no hay fichero de
+   hosts que tocar. Su DNS tiene que resolver `auth.mto.local` a la IP de tu máquina (una entrada en el DNS del
+   router, por ejemplo), con el teléfono y la máquina en la misma red y el 8082 abierto en el cortafuegos.
+   Cambiar `mto.issuerUri` por una IP no vale: se entraría, pero cada llamada sería un 401.
 
 ### 6. Ejecutar
 
@@ -209,7 +231,7 @@ en vez de `10.0.2.2`.
 | `produccion.encargado` | los partes de producción |
 | `produccion.responsable` | aprobar y rechazar partes |
 | `mantenimiento.tecnico` | los turnos y las tareas de mantenimiento |
-| `equipo.supervisor` | el corte en vivo, en el turno de cualquier equipo |
+| `equipo.supervisor` | el corte en vivo, en el turno de cualquier equipo: abrirlo, dar órdenes, el tablero y cerrarlo |
 
 Al corte se entra desde un turno, así que hace falta ver los turnos (`maintenance-read`) además del canal
 (`field-team`). `campo.tecnico1` y `campo.responsable` solo tienen el canal: aquí no llegan al corte. Quien no
@@ -222,9 +244,21 @@ lleva `field-supervise`, como un jefe de equipo, entra solo en los turnos de cuy
 2. **Sin cobertura**: con el modo avión del emulador, crea un parte y registra avance; al quitarlo, lo
    pendiente sube solo y aparece en la web.
 3. **Mantenimiento**: lo mismo con un turno que tenga tareas.
-4. **Corte en vivo**: necesita además `mto-field` levantado y un supervisor que abra el corte sobre ese
-   turno. La aplicación no lo abre: se hace con `grpcurl` y `campo.responsable`, como en
-   `docs/grpc/field-api.md` de `mto-field`.
+4. **Corte en vivo**: necesita además `mto-field` levantado. Desde un turno en curso, «Corte en vivo»:
+   - Quien lleva `field-supervise` ve «Responsable del corte»: **abre el corte** del turno (hasta su fin
+     previsto), manda un mensaje, ordena el desalojo (con su motivo y en cuántos minutos hay que estar fuera),
+     cambia el final y lo cierra; si queda un equipo en la vía, el servicio dice cuál y solo se cierra a la
+     fuerza con su motivo. Debajo, el **tablero**: cada equipo con si está conectado, su kp, su batería y si
+     está fuera de la vía, y de cada desalojo quién falta por acusarlo.
+   - Quien lleva `field-team` entra en el corte y recibe las órdenes, como antes. Dentro, puede decir **en qué
+     vehículo del turno va** (y en qué vía, si el turno tiene varias): con eso su kp se publica como la
+     posición del vehículo y sale en el tablero de flota de Recursos.
+   - Dentro del corte, **iniciar y completar una tarea van por el canal** (`mto-field` las pasa a
+     mantenimiento); con material apuntado, o fuera del corte, van por la API como siempre.
+   - Un corte abierto desde otro sitio (`grpcurl`, otro dispositivo) se lleva desde aquí entrando en él: el
+     dispositivo conoce el corte de un turno cuando lo abre o cuando entra en su canal. Por eso quien solo
+     lleva `field-watch` no llega hoy al tablero desde el móvil: `mto-field` no tiene cómo preguntar el corte
+     de un turno.
 
 Si algo falla, la pestaña **Logcat** de Android Studio, filtrada por `com.alejandro.mtomobile`, enseña el error.
 Si la entrada acaba en «No se ha podido contactar con el servidor», el motivo (el error de red, o lo que

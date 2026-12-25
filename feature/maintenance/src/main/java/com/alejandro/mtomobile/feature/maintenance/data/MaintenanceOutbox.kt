@@ -6,6 +6,11 @@ import com.alejandro.mtomobile.core.database.MaintenanceRecordEntity
 import com.alejandro.mtomobile.core.database.MaintenanceTaskEntity
 import com.alejandro.mtomobile.core.database.MtoDatabase
 import com.alejandro.mtomobile.core.database.PendingOperationEntity
+import com.alejandro.mtomobile.core.database.TaskCompletion
+import com.alejandro.mtomobile.core.database.TaskDefect
+import com.alejandro.mtomobile.core.database.TaskEventChannel
+import com.alejandro.mtomobile.core.database.TaskEventDraft
+import com.alejandro.mtomobile.core.database.TaskEventOutcomes
 import com.alejandro.mtomobile.core.network.ApiException
 import com.alejandro.mtomobile.core.network.Decimal
 import com.alejandro.mtomobile.feature.maintenance.remote.CloseShiftBody
@@ -91,7 +96,10 @@ class MaintenanceOutbox @Inject constructor(
     private val database: MtoDatabase,
     private val api: MaintenanceApi,
     private val clock: Clock,
-) {
+    /** El canal en vivo del corte: mientras el dispositivo está dentro, las tareas van por él. */
+    private val channel: TaskEventChannel,
+    private val pushRequester: MaintenancePushRequester,
+) : TaskEventOutcomes {
     private val json = Json { ignoreUnknownKeys = true; explicitNulls = false }
     private val dao get() = database.maintenanceDao()
     private val outbox get() = database.maintenanceOutboxDao()
@@ -218,12 +226,16 @@ class MaintenanceOutbox @Inject constructor(
 
     suspend fun push(): MaintenancePush = pushing.withLock {
         val touched = linkedSetOf<Triple<String, String, String>>()
+        // Las tareas de las que algo se quedó el canal en esta pasada: no se releen hasta que él diga cómo fue.
+        val inChannel = hashSetOf<String>()
         for (candidate in outbox.pending()) {
             val operation = database.withTransaction { outbox.operation(candidate.id)?.takeIf { it.state == PendingOperationEntity.STATE_PENDING }?.also { inFlight = it.id } } ?: continue
             try {
-                send(operation)
+                val viaChannel = send(operation)
                 outbox.delete(operation.id)
-                if (operation.kind in TASK_KINDS) touched += Triple(operation.shiftId, operation.orderId, operation.taskId)
+                // Lo que se quedó el canal aún no está en mto-maintenance: lo pintado de memoria sigue hasta que el canal diga cómo fue.
+                if (viaChannel) inChannel += operation.taskId
+                if (operation.kind in TASK_KINDS && !viaChannel) touched += Triple(operation.shiftId, operation.orderId, operation.taskId)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: ApiException) {
@@ -249,14 +261,25 @@ class MaintenanceOutbox @Inject constructor(
                 inFlight = null
             }
         }
-        touched.forEach { (shiftId, orderId, taskId) -> refreshTask(shiftId, orderId, taskId) }
+        touched.filter { it.third !in inChannel }.forEach { (shiftId, orderId, taskId) -> refreshTask(shiftId, orderId, taskId) }
         MaintenancePush.DONE
     }
 
-    private suspend fun send(operation: MaintenanceOperationEntity) {
+    /** Manda una operación. Devuelve si se la quedó el canal en vivo del corte en vez de ir a la API. */
+    private suspend fun send(operation: MaintenanceOperationEntity): Boolean {
         when (operation.kind) {
-            MaintenanceOperationKind.START_TASK -> api.startTask(operation.orderId, operation.taskId, json.decodeFromString(operation.payload))
-            MaintenanceOperationKind.COMPLETE_TASK -> api.completeTask(operation.orderId, operation.taskId, json.decodeFromString(operation.payload))
+            MaintenanceOperationKind.START_TASK -> {
+                if (channel.offer(draft(operation, null))) return true
+                api.startTask(operation.orderId, operation.taskId, json.decodeFromString(operation.payload))
+            }
+            MaintenanceOperationKind.COMPLETE_TASK -> {
+                val body = json.decodeFromString<CompleteTaskBody>(operation.payload)
+                // El canal no lleva ni el material ni el texto de defectos: una tarea que los trae va por la API, entera.
+                val fits = body.materials.isNullOrEmpty() && body.defectsFound == null
+                val completion = TaskCompletion(body.notes, body.workComplete ?: true, body.inlineDefects.orEmpty().map { TaskDefect(it.severity, it.description) })
+                if (fits && channel.offer(draft(operation, completion))) return true
+                api.completeTask(operation.orderId, operation.taskId, body)
+            }
             MaintenanceOperationKind.CHECK_ITEM -> {
                 val answer = json.decodeFromString<CheckItemAnswer>(operation.payload)
                 api.patchCheckItem(operation.orderId, operation.taskId, operation.itemId.orEmpty(), patchOf(answer))
@@ -269,6 +292,35 @@ class MaintenanceOutbox @Inject constructor(
             // Una operación de una versión posterior de la aplicación: no se sabe mandar, y no se inventa.
             else -> throw ApiException.Unanswered(null, null)
         }
+        return false
+    }
+
+    private fun draft(operation: MaintenanceOperationEntity, completion: TaskCompletion?) = TaskEventDraft(
+        operationId = operation.id, shiftId = operation.shiftId, orderId = operation.orderId, taskId = operation.taskId, occurredAt = operation.createdAt,
+        origin = operation.kind + ORIGIN_SEPARATOR + operation.payload, completion = completion,
+    )
+
+    // ---- lo que dice el canal en vivo de una tarea que se quedó
+
+    /** `mto-field` la pasó a mantenimiento: con la cola de la tarea vacía, se pinta lo que guardó el servicio. */
+    override suspend fun applied(shiftId: String, orderId: String, taskId: String) = refreshTask(shiftId, orderId, taskId)
+
+    /**
+     * Una tarea que el canal devuelve. Con motivo, el servicio dijo que no: queda rechazada a la vista, con su código,
+     * para descartarla o reintentarla, como cualquier otra. Sin motivo, el canal se acabó sin llevarla: sale por la API.
+     */
+    override suspend fun returned(shiftId: String, orderId: String, taskId: String, origin: String, reason: String?) {
+        val kind = origin.substringBefore(ORIGIN_SEPARATOR)
+        if (kind != MaintenanceOperationKind.START_TASK && kind != MaintenanceOperationKind.COMPLETE_TASK) return
+        outbox.insert(
+            MaintenanceOperationEntity(
+                shiftId = shiftId, orderId = orderId, taskId = taskId, kind = kind, payload = origin.substringAfter(ORIGIN_SEPARATOR), createdAt = clock.millis(),
+                state = if (reason == null) PendingOperationEntity.STATE_PENDING else PendingOperationEntity.STATE_REJECTED,
+                // `TRN-001: Task 3 is CANCELLED`: el código de mantenimiento y lo que dice.
+                errorCode = reason?.substringBefore(": ")?.takeIf { it.length <= 40 }, errorMessage = reason?.substringAfter(": "),
+            ),
+        )
+        if (reason == null) pushRequester.requestPush()
     }
 
     /** El parche de un punto: lo que se vació viaja a `null`, que es como se vacía. El número, como literal, cifra a cifra. */
@@ -394,6 +446,7 @@ class MaintenanceOutbox @Inject constructor(
         const val RESULT_DEFECT = "DEFECT"
         /** La regla de dotación de mto-resources: un turno no se inicia sin su jefe y dos linemen. */
         const val MIN_LINEMEN = 2
+        private const val ORIGIN_SEPARATOR = "\n"
         private val TASK_KINDS = setOf(MaintenanceOperationKind.START_TASK, MaintenanceOperationKind.COMPLETE_TASK, MaintenanceOperationKind.CHECK_ITEM)
         private val MERGE_PATCH = "application/merge-patch+json".toMediaType()
     }

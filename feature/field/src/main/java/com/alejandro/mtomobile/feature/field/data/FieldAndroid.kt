@@ -16,6 +16,7 @@ import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import com.alejandro.mtomobile.core.common.coroutines.ApplicationScope
 import com.alejandro.mtomobile.core.database.FieldCommandEntity
+import com.alejandro.mtomobile.core.database.TaskEventChannel
 import com.alejandro.mtomobile.feature.field.R
 import dagger.Module
 import dagger.Provides
@@ -163,6 +164,9 @@ object FieldModule {
     }
 
     @Provides fun timings(): FieldTimings = FieldTimings()
+
+    /** El canal, visto desde la cola de mantenimiento. */
+    @Provides fun taskChannel(link: FieldLink): TaskEventChannel = link
 
     @Provides fun alerts(notifier: FieldNotifier): FieldAlerts = notifier
 

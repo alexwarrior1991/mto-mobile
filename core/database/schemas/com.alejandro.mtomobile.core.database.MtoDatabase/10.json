@@ -2,7 +2,7 @@
   "formatVersion": 1,
   "database": {
     "version": 10,
-    "identityHash": "8e413a2d055472da27190410a0c53301",
+    "identityHash": "0742d341cb60fa221ffcc2980dd22cf6",
     "entities": [
       {
         "tableName": "team",
@@ -2053,7 +2053,7 @@
       },
       {
         "tableName": "field_event",
-        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`sequence` INTEGER NOT NULL, `shiftId` TEXT NOT NULL, `kind` TEXT NOT NULL, `commandId` TEXT, `accepted` INTEGER, `reason` TEXT, `earthingRemoved` INTEGER, `occurredAt` INTEGER NOT NULL, `state` TEXT NOT NULL, `resultReason` TEXT, PRIMARY KEY(`sequence`))",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`sequence` INTEGER NOT NULL, `shiftId` TEXT NOT NULL, `kind` TEXT NOT NULL, `commandId` TEXT, `accepted` INTEGER, `reason` TEXT, `earthingRemoved` INTEGER, `occurredAt` INTEGER NOT NULL, `state` TEXT NOT NULL, `resultReason` TEXT, `orderId` TEXT, `taskId` TEXT, `detail` TEXT, `origin` TEXT, `operationId` INTEGER, PRIMARY KEY(`sequence`))",
         "fields": [
           {
             "fieldPath": "sequence",
@@ -2109,6 +2109,31 @@
             "fieldPath": "resultReason",
             "columnName": "resultReason",
             "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "orderId",
+            "columnName": "orderId",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "taskId",
+            "columnName": "taskId",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "detail",
+            "columnName": "detail",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "origin",
+            "columnName": "origin",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "operationId",
+            "columnName": "operationId",
+            "affinity": "INTEGER"
           }
         ],
         "primaryKey": {
@@ -2126,6 +2151,15 @@
             ],
             "orders": [],
             "createSql": "CREATE INDEX IF NOT EXISTS `index_field_event_shiftId` ON `${TABLE_NAME}` (`shiftId`)"
+          },
+          {
+            "name": "index_field_event_operationId",
+            "unique": true,
+            "columnNames": [
+              "operationId"
+            ],
+            "orders": [],
+            "createSql": "CREATE UNIQUE INDEX IF NOT EXISTS `index_field_event_operationId` ON `${TABLE_NAME}` (`operationId`)"
           }
         ]
       },
@@ -2429,7 +2463,7 @@
     ],
     "setupQueries": [
       "CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)",
-      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, '8e413a2d055472da27190410a0c53301')"
+      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, '0742d341cb60fa221ffcc2980dd22cf6')"
     ]
   }
 }

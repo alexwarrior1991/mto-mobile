@@ -126,6 +126,11 @@ class FieldViewModel @Inject constructor(
 
     private val asked = MutableStateFlow(Asked())
 
+    init {
+        // Una orden que quedó sin emitir (la aplicación se cerró en medio) sigue su curso: sale, o caduca a la vista.
+        supervisor.flush()
+    }
+
     private val roles = sessions.state.map { session ->
         val signedIn = (session as? SessionState.SignedIn)?.session
         Triple(signedIn?.has(FIELD_API, TEAM) == true, signedIn?.has(FIELD_API, SUPERVISE) == true, signedIn?.has(FIELD_API, WATCH) == true)

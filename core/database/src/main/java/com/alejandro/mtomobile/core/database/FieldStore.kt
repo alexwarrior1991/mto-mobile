@@ -83,21 +83,28 @@ data class FieldCommandEntity(
     val accepted: Boolean? = null,
 )
 
-/** Lo que el dispositivo dice a mto-field: un acuse o un «fuera de vía». Su clave es su secuencia. */
-@Entity(tableName = "field_event", indices = [Index("shiftId")])
+/** Lo que el dispositivo dice a mto-field: un acuse, un «fuera de vía» o una tarea iniciada o completada. Su clave es su secuencia. */
+@Entity(tableName = "field_event", indices = [Index("shiftId"), Index("operationId", unique = true)])
 data class FieldEventEntity(
     @PrimaryKey val sequence: Long,
     val shiftId: String,
-    /** `ACK`, `CLEAR_OF_TRACK`. */
+    /** `ACK`, `CLEAR_OF_TRACK`, `TASK_STARTED`, `TASK_COMPLETED`. */
     val kind: String,
     val commandId: String? = null,
     val accepted: Boolean? = null,
     val reason: String? = null,
     val earthingRemoved: Boolean? = null,
     val occurredAt: Long,
-    /** `PENDING` (el servicio aún no lo tiene), `APPLIED`, `REJECTED`. */
+    /** `PENDING` (el servicio aún no lo tiene), `APPLIED`, `REJECTED`, `RETURNED` (una tarea devuelta a la cola de mantenimiento). */
     val state: String = "PENDING",
     val resultReason: String? = null,
+    /** De una tarea: su orden, ella, lo que se anotó al completarla (JSON) y la operación de mantenimiento de la que salió. */
+    val orderId: String? = null,
+    val taskId: String? = null,
+    val detail: String? = null,
+    val origin: String? = null,
+    /** La operación de mantenimiento: una sola vez en el canal, aunque se ofrezca dos. */
+    val operationId: Long? = null,
 )
 
 @Dao
@@ -160,6 +167,19 @@ abstract class FieldDao {
 
     @Query("SELECT * FROM field_event WHERE shiftId = :shiftId ORDER BY sequence DESC")
     abstract fun events(shiftId: String): Flow<List<FieldEventEntity>>
+
+    @Query("SELECT * FROM field_event WHERE sequence = :sequence")
+    abstract suspend fun event(sequence: Long): FieldEventEntity?
+
+    @Query("SELECT COUNT(*) FROM field_event WHERE operationId = :operationId")
+    abstract suspend fun eventsOfOperation(operationId: Long): Int
+
+    /** Las tareas que el canal se quedó y aún no ha llevado. */
+    @Query("SELECT * FROM field_event WHERE shiftId = :shiftId AND state = 'PENDING' AND taskId IS NOT NULL ORDER BY sequence")
+    abstract suspend fun pendingTaskEvents(shiftId: String): List<FieldEventEntity>
+
+    @Query("SELECT * FROM field_event WHERE shiftId = :shiftId AND state = 'PENDING' ORDER BY sequence")
+    abstract suspend fun pendingEventsOnce(shiftId: String): List<FieldEventEntity>
 
     @Query("UPDATE field_event SET state = :state, resultReason = :reason WHERE sequence = :sequence")
     abstract suspend fun resolveEvent(sequence: Long, state: String, reason: String?)
