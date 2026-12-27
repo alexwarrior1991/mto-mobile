@@ -23,6 +23,8 @@ import com.alejandro.mtomobile.feature.infrastructure.InfraPackageRoute
 import com.alejandro.mtomobile.feature.infrastructure.InfraPackageScreen
 import com.alejandro.mtomobile.feature.infrastructure.InfraProfileRoute
 import com.alejandro.mtomobile.feature.infrastructure.InfraProfileScreen
+import com.alejandro.mtomobile.feature.infrastructure.InfraMapRoute
+import com.alejandro.mtomobile.feature.infrastructure.InfraMapScreen
 import com.alejandro.mtomobile.feature.infrastructure.InfraRoute
 import com.alejandro.mtomobile.feature.infrastructure.InfraStationRoute
 import com.alejandro.mtomobile.feature.infrastructure.InfraStationScreen
@@ -129,7 +131,10 @@ fun MtoApp(viewModel: MainViewModel) {
                             },
                         )
                     }
-                    composable<InfraRoute> { InfrastructureScreen(onBack = navController::popBackStack, onOpen = openInfra) }
+                    composable<InfraRoute> {
+                        InfrastructureScreen(onBack = navController::popBackStack, onOpen = openInfra, onOpenMap = { navController.navigate(InfraMapRoute()) })
+                    }
+                    composable<InfraMapRoute> { InfraMapScreen(onBack = navController::popBackStack, onOpen = openInfra) }
                     composable<InfraPackageRoute> { InfraPackageScreen(onBack = navController::popBackStack, onOpen = openInfra) }
                     composable<InfraStationRoute> { InfraStationScreen(onBack = navController::popBackStack, onOpen = openInfra) }
                     composable<InfraTrackRoute> { InfraTrackScreen(onBack = navController::popBackStack, onOpen = openInfra) }

@@ -40,7 +40,13 @@ del dispositivo.
 - **Un perfil**: su **sección a escala** con sus cotas (el dibujo de la ficha de la web) y todos sus datos: poste,
   medidas, cimentación y anclajes, cada ménsula con su color, y sus seccionadores; abajo, el anterior y el
   siguiente de su vía.
-- En una tableta las listas ganan columnas y la sección de un perfil se queda al lado de sus datos.
+- **El mapa** («Mapa», arriba): los postes que tienen coordenadas, unidos vía a vía, de un paquete, de unas vías o
+  de toda la obra, como en las dos webs. Por vía (un color cada una) o, con `production-read`, por avance (hecho,
+  en curso, pendiente o sin datos de obra). Se arrastra, se pellizca y con doble toque se acerca; tocar un poste
+  dice sus datos y abre su ficha, y tocar una vía de la lista la encuadra. El último mapa leído de cada selección
+  se ve sin cobertura. El fondo cartográfico es opcional (ver «Configuración»); sin él, fondo liso.
+- En una tableta las listas ganan columnas, la sección de un perfil se queda al lado de sus datos y el mapa, al
+  lado de su lista de vías.
 
 Es solo consulta: los maestros se cambian en la web.
 
@@ -280,6 +286,8 @@ La configuración del entorno son propiedades de Gradle (en la línea de comando
 | `mto.fieldPort` | `9094` | su puerto gRPC |
 | `mto.fieldTls` | `false` | `true` donde `mto-field` corre con el perfil `grpc-tls` |
 | `mto.clientId` | `mto-mobile` | El cliente OIDC del realm |
+| `mto.mapTilesUrl` | *(vacío)* | Las teselas del fondo del mapa: una URL XYZ de un solo host con `{z}`, `{x}` e `{y}` (`https://tile.openstreetmap.org/{z}/{x}/{y}.png`). Vacío: fondo liso, y el mapa no pide nada fuera |
+| `mto.mapTilesAttribution` | *(vacío)* | La atribución de esas teselas (`© OpenStreetMap contributors`), siempre a la vista |
 
 HTTP sin cifrar solo se admite en la variante de depuración.
 

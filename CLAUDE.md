@@ -63,8 +63,10 @@ Módulos Gradle; las versiones, en `gradle/libs.versions.toml` y en ningún otro
   del sistema y su planificador; `InboxScreen.kt`). Su tabla, en `core/database/InboxStore.kt`.
 - `:feature:infrastructure` — la consulta de los maestros de `mto-configuration` (`Infrastructure.kt`: la API, la
   sincronización, el repositorio y su planificador; `InfraModels.kt`, lo que se lee de cada maestro; `InfraGeometry.kt`,
-  las cuentas puras de los dos dibujos; `InfraDrawings.kt`, los dibujos; `InfraViewModels.kt` e `InfraScreens.kt`).
-  Sus tablas, en `core/database/InfraStore.kt`.
+  las cuentas puras de los dos dibujos; `InfraDrawings.kt`, los dibujos; `InfraViewModels.kt` e `InfraScreens.kt`),
+  y el mapa cartográfico (`InfraGeoMap.kt`, sus cuentas puras: el modelo, la proyección y las teselas;
+  `InfraGeoMapData.kt`, la API, el repositorio, el cargador de teselas y el ViewModel; `InfraGeoMapScreen.kt`, el
+  dibujo). Sus tablas, en `core/database/InfraStore.kt`.
 - `:feature:maintenance` — lo mismo para `mto-maintenance`: `remote/` (`MaintenanceApi` y sus DTO), `data/`
   (`MaintenanceSynchronizer`, `MaintenanceOutbox`, `MaintenanceRepository`, sus dos `Worker` y su planificador),
   `model/` y `ui/` (turnos, un turno, una tarea). No depende de producción; lo que comparten (`MtoTopBar`,
@@ -293,6 +295,36 @@ añade su `:feature:<módulo>`.
     servicio (`NumberText`), sin pasar por coma flotante.
   - **Las pantallas se adaptan al ancho**: las listas son rejillas (`GridCells.Adaptive`) y la ficha de un perfil
     pone el dibujo junto a los datos desde 840 dp. Se usa en teléfonos y en tabletas.
+- **El mapa cartográfico dibuja lo que da el servicio, y aquí solo se pinta** («Mapa», en Infraestructura, con
+  `config-read`; el port de `geoMapModel.js` de mto-frontend, que es la referencia: un cambio allí se trae a
+  `InfraGeoMap.kt`).
+  - `GET /api/configuration/tracks/map` (`GeoMapApi`) da, de la selección, cada vía con sus postes situados en su
+    orden físico, sus totales y los accesos a vía con coordenadas. La selección es «Paquete» (vacío, toda la obra) y
+    «Vías» (varias; ninguna, todas; viajan como `trackId` repetido); cambiar de paquete olvida las vías.
+  - **Nada se calcula aquí**: la línea une cada poste con el anterior solo si el servicio lo dice (`joinsPrevious`),
+    y los recuentos («118 de 120 postes», «12 vías · 873 de 2.400 postes situados») son los suyos. Lo único propio es
+    pasar de una latitud y una longitud a un píxel (Web Mercator, `GeoViewport`).
+  - «Por vía», un color por vía en el orden de la respuesta (`GeoColors.TRACKS`, en ciclo). «Avance» existe solo con
+    `production-read`: pide `GET /api/production/tracks/{id}/map` de cada vía con algún poste situado, cuatro a la
+    vez como mucho; cada poste toma el estado del de producción con su mismo código (si se repite, el de su KP), y
+    cada tramo, el del vano cuyos dos postes son esos códigos. Los colores y los nombres son los del mapa de
+    producción de las webs (`STATE_COLORS`, el trazo; `MAP_STATE`). Lo que no casa, o un vano sin cantón, va en gris
+    a trazos y el poste hueco, «Sin datos de obra»; mientras llega, gris; la vía que falla se queda en gris y lo dice
+    su fila, sin aviso aparte. El porcentaje es el `ratio` del servicio.
+  - El dibujo es un `Canvas` de Compose, **sin librería de mapas**: cada tramo con su borde blanco debajo; los
+    postes, círculos, ocultos por debajo del zoom 14, más grandes desde el 17 y con su código desde el 18 donde no
+    pise a otro; uno desactivado, más tenue; los accesos, rombos, con su interruptor; leyenda y escala métrica.
+    Tocar un poste dice sus datos y abre su ficha, la de siempre; tocar una vía de la lista la encuadra; las que no
+    tienen ningún poste situado van al final, atenuadas. Sin ningún poste situado no hay mapa sino un aviso.
+  - **La pantalla lee de la base del dispositivo, como todas**: lo que responde cada servicio se guarda tal cual
+    (`geo_map`, por selección, y `geo_map_progress`, por vía) y la pantalla lee eso, con de cuándo es. Se pide al
+    entrar, al cambiar la selección y con «Actualizar»; sin sondeo. Un fallo se dice en su sitio con «Reintentar»
+    (un 403, como cualquier otro: con lo que dice el servicio y su referencia) y lo guardado se sigue viendo.
+  - **Las teselas del fondo son del entorno, y opcionales** (`mto.mapTilesUrl` y `mto.mapTilesAttribution`,
+    `GeoMapConfig`): una URL XYZ `http(s)` de un solo host con `{z}`, `{x}` e `{y}` y ningún otro hueco
+    (`tileTemplate`). Sin ella, o con una que no vale, fondo liso y nada se pide fuera. `GeoTileLoader` las baja con
+    **su propio cliente HTTP, nunca el de la API** (a ese host no va el token), con caché en disco; la atribución se
+    pinta siempre. Todo lo que llega de un servicio se pinta como texto.
 - **Todo texto de pantalla es un recurso**, en `values` (inglés) y `values-es`. Un idioma nuevo va también
   a `locales_config.xml` y a `localeFilters`.
 - **Solo licencias libres** (Apache-2.0, MIT, BSD, y OFL-1.1 para la fuente).
@@ -314,7 +346,8 @@ por el canal, con lo atrasado subido en orden), `InboxLayerTest`
 (la bandeja: lo nuevo suena una vez, lo leído sin cobertura sube después), `InfrastructureLayerTest` (la
 infraestructura contra un `mto-configuration` simulado: lo de siempre al momento, un paquete cuando se pide y
 filtrado por su id, lo que queda en el dispositivo, la búsqueda, una descarga a medias que no borra nada, quitar
-un paquete, y las cuentas de la sección y del esquema), `InfrastructureScreensTest` (la excepción
+un paquete, las cuentas de la sección y del esquema, y el mapa cartográfico: dónde se corta la línea, el cruce
+con el avance, las vías sin coordenadas, la proyección, las teselas y su repositorio), `InfrastructureScreensTest` (la excepción
 planeada: sus pantallas compuestas y pintadas de verdad con Robolectric a tamaño de teléfono y de tableta; con
 `MTO_SCREENSHOTS=<carpeta>` deja una imagen de cada una) y `ViewLayerTest` (lo que
 deciden los ViewModel). Todo corre en JVM; las corrutinas, con `runTest` y su planificador. Lo que necesita un dispositivo (el Keystore, la

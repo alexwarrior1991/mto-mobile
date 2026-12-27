@@ -5,6 +5,10 @@ import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.click
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
@@ -176,6 +180,94 @@ class InfrastructureScreensTest {
         compose.onNodeWithText("1:9").assertIsDisplayed()
         compose.onNodeWithText("Station MOM").performClick()
         assertEquals(listOf(InfraKind.STATIONS to 10L), opened)
+    }
+
+    @Test
+    fun theMapShowsItsTracksWithTheCountsOfTheServiceAndTappingAPoleOpensItsSheet() {
+        show("map-phone") { GeoMapContent(mapState(), onOpen = open) }
+        // El resumen y cada vía, con los recuentos del servicio; la que no tiene coordenadas lo dice.
+        compose.onNodeWithText("3 tracks · 3 of 2,400 poles located", substring = true).assertIsDisplayed()
+        compose.onNodeWithText("3 of 120 poles").assertIsDisplayed()
+        compose.onNodeWithText("No coordinates").assertIsDisplayed()
+        compose.onNodeWithText("Catenary").assertIsDisplayed()
+        // Sin `production-read` no se ofrece colorear por avance.
+        compose.onAllNodesWithText("Progress").assertCountEquals(0)
+
+        // Tocar el poste del centro dice sus datos, tal cual, y «Ficha» abre la de siempre.
+        compose.onNodeWithContentDescription("Catenary map").performTouchInput { click(center) }
+        // Un toque no es un toque hasta que pasa el plazo del doble toque.
+        compose.mainClock.advanceTimeBy(1_000)
+        compose.waitForIdle()
+        System.getenv("MTO_SCREENSHOTS")?.let { capture(it, "map-pole-phone") }
+        compose.onNodeWithText("Pole P-2").assertIsDisplayed()
+        compose.onNodeWithText("17+575").assertIsDisplayed()
+        compose.onNodeWithText("41.161000, -8.628500").assertIsDisplayed()
+        compose.onNodeWithText("<b>HEB</b>").assertIsDisplayed()
+        compose.onNodeWithText("Profile sheet").performClick()
+        assertEquals(listOf(InfraKind.PROFILES to 2L), opened)
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = TABLET)
+    fun onATabletTheMapHasItsListBesideItAndByProgressEachTrackSaysHowItGoes() {
+        var colorBy: GeoColorBy? = null
+        show("map-progress-tablet") { GeoMapContent(mapState(GeoColorBy.PROGRESS), onColorBy = { colorBy = it }, onOpen = open) }
+        // La lista, al lado del mapa: empiezan a la misma altura.
+        val map = compose.onNodeWithContentDescription("Catenary map").fetchSemanticsNode().boundsInRoot
+        val row = compose.onNodeWithText("VIA 1").fetchSemanticsNode().boundsInRoot
+        assertTrue(row.left >= map.right)
+        // El avance de cada vía es el del servicio; la que falló lo dice en su fila, y la leyenda es la de los estados.
+        compose.onNodeWithText("45 %").assertIsDisplayed()
+        compose.onNodeWithText("Progress could not be read").assertIsDisplayed()
+        compose.onNodeWithText("No work data").assertIsDisplayed()
+        compose.onNodeWithText("By track").performClick()
+        assertEquals(GeoColorBy.TRACK, colorBy)
+    }
+
+    @Test
+    fun withoutAnyLocatedPoleThereIsANoticeInsteadOfAMapAndAFailureIsSaidInPlaceWithRetry() {
+        var retried = 0
+        val nothing = buildGeoMap(GeoMapDto(profiles = 80, located = 0, tracks = listOf(GeoTrackDto(id = 101, name = "VIA 2", profiles = 80, located = 0))))
+        val failure = GeoMapFailure(GeoMapFailure.Kind.FORBIDDEN, "Queda fuera de tu ambito", "ref-1")
+        show("map-empty-phone") { GeoMapContent(mapState().copy(model = nothing, failure = failure), onRefresh = { retried++ }) }
+        compose.onNodeWithText("No pole of this selection has coordinates yet", substring = true).assertIsDisplayed()
+        compose.onAllNodesWithContentDescription("Catenary map").assertCountEquals(0)
+        compose.onNodeWithText("VIA 2").assertIsDisplayed()
+        // El 403 del servicio, como cualquier otro error: con lo que dice y su referencia.
+        compose.onNodeWithText("Queda fuera de tu ambito", substring = true).assertIsDisplayed()
+        compose.onNodeWithText("Reference: ref-1").assertIsDisplayed()
+        compose.onNodeWithText("Retry").performClick()
+        assertEquals(1, retried)
+    }
+
+    private fun capture(folder: String, name: String) {
+        val bitmap = compose.onRoot().captureToImage().asAndroidBitmap()
+        File(folder).mkdirs()
+        File(folder, "$name.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+    }
+
+    /** Tres vías: una en línea con tres postes (el del medio, en el centro), otra con tres y una sin coordenadas. */
+    private fun mapState(colorBy: GeoColorBy = GeoColorBy.TRACK): GeoMapUiState {
+        fun pole(id: Long, lat: Double, lng: Double, joins: Boolean, type: String? = null) =
+            GeoPoleDto(id = id, code = "P-$id", kp = "${17475 + id * 50}", latitude = lat, longitude = lng, poleType = type, enabled = id != 3L, joinsPrevious = joins)
+        val response = GeoMapDto(
+            profiles = 2400, located = 3,
+            tracks = listOf(
+                // El tipo de poste lleva marcas: se pinta tal cual, como texto.
+                GeoTrackDto(100, "VIA 1", true, 1, "EP1", 120, 3, listOf(pole(1, 41.1606, -8.6290, false), pole(2, 41.1610, -8.6285, true, "<b>HEB</b>"), pole(3, 41.1614, -8.6280, true))),
+                GeoTrackDto(101, "VIA 2", true, 1, "EP1", 80, 0),
+                GeoTrackDto(102, "VIA 3", false, 2, "EP2", 60, 2, listOf(pole(7, 41.1607, -8.6283, false), pole(8, 41.1612, -8.6288, true))),
+            ),
+            accessPoints = listOf(GeoAccessPointDto(400, "Acceso norte", "PREPARED_ACCESS", 100, "VIA 1", "17550", 41.1608, -8.6281, true)),
+        )
+        val production = ProductionMapDto(0.45, listOf(ProductionPoleDto("P-1", state = "DONE"), ProductionPoleDto("P-2", state = "IN_PROGRESS"), ProductionPoleDto("P-3", state = "PENDING")),
+            listOf(ProductionSpanDto(0, "DONE"), ProductionSpanDto(1, "IN_PROGRESS")))
+        val progress = mapOf(100L to GeoProgress(GeoProgressStatus.READY, production), 102L to GeoProgress(GeoProgressStatus.ERROR))
+        return GeoMapUiState(
+            loading = false, allowed = true, progressAllowed = colorBy == GeoColorBy.PROGRESS,
+            packages = listOf(summary(InfraKind.PACKAGES, 1, "EP1")), trackOptions = listOf(summary(InfraKind.TRACKS, 100, "VIA 1", packageId = 1)),
+            colorBy = colorBy, fetchedAt = System.currentTimeMillis() - 3_600_000, model = buildGeoMap(response, colorBy, progress),
+        )
     }
 
     private fun show(name: String, content: @Composable () -> Unit) {

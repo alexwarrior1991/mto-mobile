@@ -6,8 +6,10 @@ import androidx.room.Entity
 import androidx.room.Index
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
+import androidx.room.PrimaryKey
 import androidx.room.Query
 import androidx.room.Transaction
+import androidx.room.Upsert
 import kotlinx.coroutines.flow.Flow
 
 /**
@@ -159,4 +161,28 @@ abstract class InfraDao {
         const val SUMMARY = "SELECT kind, id, name, detail, packageId, trackId, stationId, kp, position, enabled FROM infra_item"
         const val CHUNK = 500
     }
+}
+
+/**
+ * El mapa cartográfico de una selección (un paquete, unas vías o toda la obra), tal como lo dio mto-configuration,
+ * en JSON y con cuándo se trajo: sin cobertura se ve el último.
+ */
+@Entity(tableName = "geo_map")
+data class GeoMapEntity(@PrimaryKey val selection: String, val json: String, val fetchedAt: Long)
+
+/** El mapa de producción de una vía, tal como lo dio mto-production: de él sale el estado de obra de cada poste y cada vano. */
+@Entity(tableName = "geo_map_progress")
+data class GeoMapProgressEntity(@PrimaryKey val trackId: Long, val json: String, val fetchedAt: Long)
+
+@Dao
+interface GeoMapDao {
+    @Query("SELECT * FROM geo_map WHERE selection = :selection")
+    fun map(selection: String): Flow<GeoMapEntity?>
+
+    @Upsert suspend fun saveMap(map: GeoMapEntity)
+
+    @Query("SELECT * FROM geo_map_progress WHERE trackId IN (:trackIds)")
+    fun progress(trackIds: List<Long>): Flow<List<GeoMapProgressEntity>>
+
+    @Upsert suspend fun saveProgress(progress: GeoMapProgressEntity)
 }
