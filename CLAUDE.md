@@ -314,7 +314,8 @@ añade su `:feature:<módulo>`.
   - El dibujo es un `Canvas` de Compose, **sin librería de mapas**: cada tramo con su borde blanco debajo; los
     postes, círculos, ocultos por debajo del zoom 14, más grandes desde el 17 y con su código desde el 18 donde no
     pise a otro; uno desactivado, más tenue; los accesos, rombos, con su interruptor; leyenda y escala métrica.
-    Tocar un poste dice sus datos y abre su ficha, la de siempre; tocar una vía de la lista la encuadra; las que no
+    Tocar un poste dice sus datos y abre su ficha, la de siempre; «Buscar un poste» (`findPoles`, por su código,
+    entre los del mapa) lleva el mapa a él, al zoom 18 al menos, y dice lo mismo; tocar una vía de la lista la encuadra; las que no
     tienen ningún poste situado van al final, atenuadas. Sin ningún poste situado no hay mapa sino un aviso.
   - **La pantalla lee de la base del dispositivo, como todas**: lo que responde cada servicio se guarda tal cual
     (`geo_map`, por selección, y `geo_map_progress`, por vía) y la pantalla lee eso, con de cuándo es. Se pide al

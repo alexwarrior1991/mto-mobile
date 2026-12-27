@@ -204,4 +204,7 @@
         <item quantity="one">%1$s vía</item>
         <item quantity="other">%1$s vías</item>
     </plurals>
+    <string name="infra_map_search">Buscar un poste</string>
+    <string name="infra_map_search_none">Ningún poste del mapa tiene ese código.</string>
+    <string name="infra_map_search_show">Enseñar %1$s en el mapa</string>
 </resources>

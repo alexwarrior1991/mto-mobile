@@ -204,4 +204,7 @@
         <item quantity="one">%1$s track</item>
         <item quantity="other">%1$s tracks</item>
     </plurals>
+    <string name="infra_map_search">Find a pole</string>
+    <string name="infra_map_search_none">No pole on the map has that code.</string>
+    <string name="infra_map_search_show">Show %1$s on the map</string>
 </resources>

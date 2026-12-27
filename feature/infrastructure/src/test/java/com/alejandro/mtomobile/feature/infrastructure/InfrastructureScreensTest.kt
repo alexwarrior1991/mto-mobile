@@ -6,6 +6,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.click
+import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.assertCountEquals
@@ -238,6 +239,24 @@ class InfrastructureScreensTest {
         compose.onNodeWithText("Reference: ref-1").assertIsDisplayed()
         compose.onNodeWithText("Retry").performClick()
         assertEquals(1, retried)
+    }
+
+    @Test
+    fun aPoleIsFoundByItsCodeAndTheMapGoesToItAndSaysItsData() {
+        show("map-search-phone") { GeoMapContent(mapState(), onOpen = open) }
+        compose.onNodeWithText("Find a pole").performTextInput("p-8")
+        compose.waitForIdle()
+        // Lo que casa, con su KP y su vía; elegirlo lo enseña como al tocarlo, y su ficha es la de siempre.
+        compose.onNodeWithText("17+875 · VIA 3").assertIsDisplayed()
+        compose.onNodeWithText("P-8").performClick()
+        compose.waitForIdle()
+        System.getenv("MTO_SCREENSHOTS")?.let { capture(it, "map-found-phone") }
+        compose.onNodeWithText("Pole P-8").assertIsDisplayed()
+        compose.onNodeWithText("Profile sheet").performClick()
+        assertEquals(listOf(InfraKind.PROFILES to 8L), opened)
+        // Lo que no está en el mapa se dice.
+        compose.onNodeWithText("Find a pole").performTextInput("zz")
+        compose.onNodeWithText("No pole on the map has that code.").assertIsDisplayed()
     }
 
     private fun capture(folder: String, name: String) {
