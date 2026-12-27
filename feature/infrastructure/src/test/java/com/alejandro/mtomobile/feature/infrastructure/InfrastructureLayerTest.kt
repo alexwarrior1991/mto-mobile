@@ -508,6 +508,14 @@ class InfrastructureLayerTest {
         assertEquals("P-1", poleAt(model, near, 505f, 398f, 20f)?.code)
         assertNull(poleAt(model, near, 700f, 100f, 20f))
         assertNull(poleAt(model, near.copy(camera = near.camera.copy(zoom = 13.0)), 500f, 400f, 20f))
+
+        // Buscar un poste: por su código, sin mayúsculas; primero los que empiezan por lo escrito, y sin nada, ninguno.
+        assertEquals(listOf("P-1", "P-2", "P-3", "P-4"), findPoles(model, " p-").map { it.code })
+        assertEquals(listOf("P-1", "Q-1"), findPoles(model, "1").map { it.code })
+        assertEquals(listOf("Q-1"), findPoles(model, "q").map { it.code })
+        assertEquals(1, findPoles(model, "p", limit = 1).size)
+        assertTrue(findPoles(model, "  ").isEmpty())
+        assertTrue(findPoles(model, "Z-9").isEmpty())
     }
 
     @Test

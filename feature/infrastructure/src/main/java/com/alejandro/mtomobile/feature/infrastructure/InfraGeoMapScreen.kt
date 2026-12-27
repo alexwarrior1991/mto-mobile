@@ -37,6 +37,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -125,7 +126,7 @@ fun InfraMapScreen(onBack: () -> Unit, onOpen: OpenInfra, viewModel: GeoMapViewM
 }
 
 /** Qué encuadrar: cada petición lleva su número, para que pedir lo mismo otra vez vuelva a encuadrar. */
-private data class Frame(val id: Int, val bounds: GeoBounds?)
+private data class Frame(val id: Int, val bounds: GeoBounds?, val focus: GeoPoint? = null)
 
 @Composable
 internal fun GeoMapContent(
@@ -169,6 +170,13 @@ internal fun GeoMapContent(
         val pole = selected?.let { id -> model.tracks.firstNotNullOfOrNull { track -> track.poles.firstOrNull { it.id == id } } }
         var accessPoint by remember(state.selection) { mutableStateOf<Long?>(null) }
         val access = accessPoint?.takeIf { state.showAccessPoints }?.let { id -> model.accessPoints.firstOrNull { it.id == id } }
+
+        // Buscar un poste lo enseña: el mapa va a él y dice sus datos, como al tocarlo.
+        PoleSearch(model, key = state.selection) { found ->
+            selected = found.id
+            accessPoint = null
+            frame = Frame(frame.id + 1, null, found.point)
+        }
 
         BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
             val map: @Composable (Modifier) -> Unit = { place ->
@@ -279,6 +287,36 @@ private fun TracksDialog(options: List<InfraSummary>, selected: Set<Long>, onDon
     )
 }
 
+/** «Buscar un poste»: por su código, entre los que están en el mapa. Elegir uno lo enseña. */
+@Composable
+private fun PoleSearch(model: GeoMapModel, key: Any, onFound: (GeoPole) -> Unit) {
+    var query by remember(key) { mutableStateOf("") }
+    val results = remember(model, query) { findPoles(model, query) }
+    Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp).padding(bottom = 6.dp)) {
+        OutlinedTextField(
+            value = query, onValueChange = { query = it }, modifier = Modifier.fillMaxWidth(), singleLine = true,
+            label = { Text(stringResource(R.string.infra_map_search)) },
+            trailingIcon = { if (query.isNotEmpty()) TextButton(onClick = { query = "" }) { Text(stringResource(R.string.infra_clear)) } },
+        )
+        if (query.isNotBlank() && results.isEmpty()) {
+            Text(stringResource(R.string.infra_map_search_none), Modifier.padding(top = 4.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        results.forEach { pole ->
+            val label = stringResource(R.string.infra_map_search_show, pole.code)
+            Row(
+                Modifier.fillMaxWidth().clickable(onClickLabel = label) { query = ""; onFound(pole) }.padding(horizontal = 4.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(pole.code, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                Text(
+                    listOf(formatKp(pole.kp), pole.trackName).filter { it.isNotBlank() }.joinToString(" · "),
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+}
+
 /** Por qué no ha llegado el mapa, en su sitio y con «Reintentar». Un 403 se dice como cualquier otro error. */
 @Composable
 private fun Failure(failure: GeoMapFailure, stale: Boolean, onRetry: () -> Unit) {
@@ -342,7 +380,14 @@ private fun GeoMapView(
 
     LaunchedEffect(frame.id, size) {
         val bounds = frame.bounds
-        if (bounds != null && size.width > 0 && size.height > 0) {
+        val focus = frame.focus
+        if (size.width <= 0 || size.height <= 0) return@LaunchedEffect
+        if (focus != null) {
+            // Un poste buscado: al centro, y tan cerca como para verlo con su código.
+            // Y en el tercio de arriba: abajo va la tarjeta con sus datos, que lo taparía.
+            val centred = GeoCamera(focus.x, focus.y, maxOf(camera.zoom, GeoZoom.POLE_FOCUS))
+            camera = GeoViewport(centred, size.width.toFloat(), size.height.toFloat(), tileSize).panned(0f, -size.height * FOCUS_RAISE)
+        } else if (bounds != null) {
             camera = fitCamera(bounds, size.width.toFloat(), size.height.toFloat(), tileSize, with(density) { FIT_PADDING.toPx() })
         }
     }
@@ -675,6 +720,7 @@ private fun TrackList(model: GeoMapModel, onFrame: (GeoBounds) -> Unit, modifier
 private val WIDE = 840.dp
 private val LIST_WIDTH = 360.dp
 private const val MAP_SHARE = 1.5f
+private const val FOCUS_RAISE = 0.28f
 private val FIT_PADDING = 36.dp
 private val TAP_REACH = 22.dp
 private val LINE = 4.dp

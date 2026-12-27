@@ -354,6 +354,8 @@ object GeoZoom {
     const val POLES = 14.0
     const val LARGE_POLES = 17.0
     const val LABELS = 18.0
+    /** Al que se acerca el mapa para enseñar un poste buscado. */
+    const val POLE_FOCUS = 18.0
     /** Hasta dónde se acerca un encuadre. */
     const val FIT_MAX = 18.0
     /** El último zoom con teselas: más cerca se estiran las de este. */
@@ -452,6 +454,17 @@ fun poleAt(model: GeoMapModel, viewport: GeoViewport, x: Float, y: Float, radius
         }
     }
     return best
+}
+
+/**
+ * Los postes cuyo código casa con lo buscado, sin mayúsculas ni tildes: primero los que empiezan por ello, después
+ * los que lo contienen, en el orden del mapa. Sin nada escrito, ninguno.
+ */
+fun findPoles(model: GeoMapModel, query: String, limit: Int = 8): List<GeoPole> {
+    val wanted = searchable(query)
+    if (wanted.isEmpty()) return emptyList()
+    val matches = model.tracks.asSequence().flatMap { it.poles }.map { it to searchable(it.code) }.filter { wanted in it.second }.toList()
+    return (matches.filter { it.second.startsWith(wanted) } + matches.filterNot { it.second.startsWith(wanted) }).take(limit).map { it.first }
 }
 
 fun accessPointAt(model: GeoMapModel, viewport: GeoViewport, x: Float, y: Float, radius: Float): GeoAccessPoint? =
