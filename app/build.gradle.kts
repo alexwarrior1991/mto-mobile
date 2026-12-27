@@ -35,6 +35,9 @@ android {
         buildConfigField("String", "FIELD_HOST", "\"${environment("mto.fieldHost", "10.0.2.2")}\"")
         buildConfigField("int", "FIELD_PORT", environment("mto.fieldPort", "9094"))
         buildConfigField("boolean", "FIELD_TLS", environment("mto.fieldTls", "false"))
+        // El fondo del mapa cartográfico, opcional: una URL XYZ de un solo host con {z}, {x} e {y}, y su atribución. Sin ella, fondo liso.
+        buildConfigField("String", "MAP_TILES_URL", "\"${environment("mto.mapTilesUrl", "")}\"")
+        buildConfigField("String", "MAP_TILES_ATTRIBUTION", "\"${environment("mto.mapTilesAttribution", "")}\"")
         buildConfigField("String", "OIDC_CLIENT_ID", "\"${environment("mto.clientId", "mto-mobile")}\"")
         buildConfigField("String", "REDIRECT_URI", "\"$redirectScheme:/oauth2redirect\"")
         manifestPlaceholders["redirectScheme"] = redirectScheme

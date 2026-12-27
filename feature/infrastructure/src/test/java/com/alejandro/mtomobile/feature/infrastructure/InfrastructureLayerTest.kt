@@ -367,6 +367,224 @@ class InfrastructureLayerTest {
         assertNotNull(trackSchematic(emptyList(), insulators))
     }
 
+    private val json = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }
+
+    /** Dos vías con postes situados y una sin ninguno, tal como las da mto-configuration. */
+    private fun geoResponse(): GeoMapDto = json.decodeFromString(GEO_MAP)
+
+    @Test
+    fun theMapLineJoinsEachPoleWithThePreviousOnlyWhereTheServiceSaysSo() {
+        val model = buildGeoMap(geoResponse())
+        val via1 = model.tracks.first { it.id == 100L }
+
+        // P-3 no une con P-2 (un salto que decide el servicio): dos tramos, y aquí no se mide ninguna distancia.
+        assertEquals(listOf(2, 2), via1.segments.map { it.points.size })
+        assertEquals(listOf(41.1608, 41.1612), via1.segments[0].points.map { it.lat })
+        assertEquals(listOf(41.1700, 41.1704), via1.segments[1].points.map { it.lat })
+        // Un color por vía, en el orden de la respuesta; el poste, de su color y con el borde blanco.
+        assertEquals(setOf(GeoColors.TRACKS[0]), via1.segments.map { it.color }.toSet())
+        assertTrue(via1.segments.none { it.dashed })
+        assertEquals(GeoColors.TRACKS[0], via1.poles[0].fill)
+        assertEquals(GeoColors.WHITE, via1.poles[0].border)
+        assertFalse(via1.poles[3].enabled)
+        assertEquals(GeoColors.TRACKS[1], model.tracks.first { it.id == 101L }.color)
+        // El décimo y el undécimo: la paleta da la vuelta.
+        assertEquals(GeoColors.TRACKS[0], GeoColors.track(10))
+
+        // Un solo poste situado no es una línea.
+        assertTrue(model.tracks.first { it.id == 101L }.segments.isEmpty())
+        // Los accesos sin coordenadas no se dibujan.
+        assertEquals(listOf("Acceso norte"), model.accessPoints.map { it.name })
+    }
+
+    @Test
+    fun theTracksWithoutCoordinatesGoLastAndTheCountsAreTheOnesOfTheService() {
+        val model = buildGeoMap(geoResponse())
+
+        // La que no tiene ningún poste situado, al final, aunque llegara en medio.
+        assertEquals(listOf("VIA 1", "VIA 3", "VIA 2"), model.tracks.map { it.name })
+        assertFalse(model.tracks.last().hasCoordinates)
+        assertNull(model.tracks.last().bounds)
+        // Conserva su color de la respuesta (el segundo), aunque no pinte nada.
+        assertEquals(GeoColors.TRACKS[1], model.tracks.last().color)
+
+        // «3 vías · 5 de 2.400 postes situados»: los recuentos son los del servicio, no los que se cuentan aquí.
+        assertEquals(3, model.trackCount)
+        assertEquals(5, model.located)
+        assertEquals(2400, model.profiles)
+        assertEquals(120, model.tracks.first().profiles)
+        assertEquals(4, model.tracks.first().located)
+        assertEquals("2.400", groupThousands(2400, "."))
+        assertEquals("873", groupThousands(873, "."))
+        assertEquals("1,234,567", groupThousands(1234567, ","))
+        assertFalse(model.empty)
+        assertEquals(GeoBounds(41.1608, -8.6290, 41.1800, -8.6200), model.bounds)
+
+        // Sin ningún poste situado no hay nada que dibujar; sin respuesta, tampoco, y no rompe.
+        assertTrue(buildGeoMap(GeoMapDto(tracks = listOf(GeoTrackDto(id = 1, name = "V", profiles = 10)))).empty)
+        assertTrue(buildGeoMap(null).empty)
+        assertEquals("41.160812, -8.628512", coordinatesText(GeoPoint(41.160812, -8.628512)))
+    }
+
+    @Test
+    fun byProgressEachPoleAndEachSpanTakeTheStateOfTheProductionOnesWithTheSameCodes() {
+        val production: ProductionMapDto = json.decodeFromString(
+            """{"ratio":0.45,"unknown":1,
+                "poles":[{"code":"P-1","kp":17525,"state":"DONE"},{"code":"P-2","kp":17575,"state":"IN_PROGRESS"},{"code":"P-9","kp":1,"state":"DONE"},
+                         {"code":"P-3","kp":18000,"state":"FUTURE"},{"code":"P-4","kp":18050,"state":"PENDING"}],
+                "spans":[{"index":0,"state":"DONE"},{"index":3,"state":"PENDING"}]}""",
+        )
+        val ready = mapOf(100L to GeoProgress(GeoProgressStatus.READY, production), 102L to GeoProgress(GeoProgressStatus.ERROR))
+        val model = buildGeoMap(geoResponse(), GeoColorBy.PROGRESS, ready)
+        val via1 = model.tracks.first { it.id == 100L }
+
+        // Cada poste, el estado del de producción con su mismo código; uno que esta aplicación no conoce no es ninguno.
+        assertEquals(listOf(GeoWorkState.DONE, GeoWorkState.IN_PROGRESS, GeoWorkState.NONE, GeoWorkState.PENDING), via1.poles.map { it.state })
+        assertEquals(listOf(GeoColors.DONE, GeoColors.IN_PROGRESS, GeoColors.WHITE, GeoColors.PENDING), via1.poles.map { it.fill })
+        // Lo que no casa va hueco, con el borde gris.
+        assertEquals(GeoColors.NONE_BORDER, via1.poles[2].border)
+
+        // Cada tramo, el del vano cuyos dos postes son esos códigos: P-1→P-2 es el vano 0; P-3→P-4, el 3.
+        assertEquals(listOf(GeoColors.DONE to false, GeoColors.PENDING to false), via1.segments.map { it.color to it.dashed })
+        assertEquals(0.45, via1.ratio!!, 0.0)
+        assertEquals(GeoColors.IN_PROGRESS, via1.color)
+
+        // Un vano sin estado (sin cantón), o dos códigos que en producción no van seguidos: gris a trazos.
+        val gapped = production.copy(spans = emptyList())
+        val dashed = buildGeoMap(geoResponse(), GeoColorBy.PROGRESS, mapOf(100L to GeoProgress(GeoProgressStatus.READY, gapped))).tracks.first()
+        assertEquals(listOf(GeoColors.NONE_BORDER to true), dashed.segments.map { it.color to it.dashed }.distinct())
+
+        // La que falla se queda en gris y lo dice su estado; la que aún no ha llegado, cargando y en gris liso.
+        val failed = model.tracks.first { it.id == 102L }
+        assertEquals(GeoProgressStatus.ERROR, failed.progressStatus)
+        assertEquals(listOf(GeoColors.NONE), failed.poles.map { it.fill })
+        assertNull(failed.ratio)
+        val loading = buildGeoMap(geoResponse(), GeoColorBy.PROGRESS).tracks.first()
+        assertEquals(GeoProgressStatus.LOADING, loading.progressStatus)
+        assertEquals(setOf(GeoWorkState.LOADING), loading.poles.map { it.state }.toSet())
+        assertEquals(listOf(GeoColors.NONE to false), loading.segments.map { it.color to it.dashed }.distinct())
+        // De una vía sin ningún poste situado no se pide ni se dice avance.
+        assertNull(model.tracks.last().progressStatus)
+        assertEquals(listOf(100L, 102L), geoResponse().locatedTrackIds())
+
+        // Un código repetido en la vía: el de su mismo KP.
+        val twice = ProductionMapDto(poles = listOf(ProductionPoleDto("P-1", "9", "PENDING"), ProductionPoleDto("P-1", "17525.000", "DONE")))
+        assertEquals(GeoWorkState.DONE, buildGeoMap(geoResponse(), GeoColorBy.PROGRESS, mapOf(100L to GeoProgress(GeoProgressStatus.READY, twice))).tracks.first().poles[0].state)
+    }
+
+    @Test
+    fun theMapGoesFromALatitudeAndALongitudeToAPixelAndBack() {
+        val bounds = GeoBounds(41.1608, -8.6290, 41.1800, -8.6200)
+        val camera = fitCamera(bounds, 1000f, 800f, 256f, 40f)
+        val viewport = GeoViewport(camera, 1000f, 800f, 256f)
+
+        // Encuadrado: las cuatro esquinas caben con su margen, y el centro es el centro.
+        val corners = listOf(GeoPoint(bounds.south, bounds.west), GeoPoint(bounds.north, bounds.east))
+        corners.forEach { corner ->
+            assertTrue(viewport.screenX(corner.x) in 39.9f..960.1f)
+            assertTrue(viewport.screenY(corner.y) in 39.9f..760.1f)
+        }
+        assertEquals(500f, viewport.screenX((corners[0].x + corners[1].x) / 2), 0.01f)
+        // El norte, arriba.
+        assertTrue(viewport.screenY(corners[1].y) < viewport.screenY(corners[0].y))
+        assertEquals(41.18, latitudeOf(mercatorY(41.18)), 1e-9)
+
+        // Un solo punto se encuadra a un zoom que lo enseña, no al infinito.
+        assertEquals(GeoZoom.LARGE_POLES, fitCamera(GeoBounds(41.0, -8.0, 41.0, -8.0), 1000f, 800f, 256f, 40f).zoom, 0.0)
+        // Acercar deja bajo el dedo lo que había.
+        val zoomed = GeoViewport(viewport.zoomed(camera.zoom + 1, 200f, 300f), 1000f, 800f, 256f)
+        assertEquals(viewport.worldX(200f), zoomed.worldX(200f), 1e-12)
+        assertEquals(GeoZoom.MAX, viewport.zoomed(99.0).zoom, 0.0)
+
+        // La escala es una longitud redonda que cabe.
+        val scale = geoScale(viewport, 110f)!!
+        assertTrue(scale.width <= 110f)
+        assertTrue(scale.metres in setOf(100, 200, 500, 1000, 2000))
+
+        // Un toque da con el poste más cercano, y solo donde los postes se ven.
+        val model = buildGeoMap(geoResponse())
+        val pole = model.tracks.first().poles[0]
+        val near = GeoViewport(GeoCamera(pole.point.x, pole.point.y, 17.0), 1000f, 800f, 256f)
+        assertEquals("P-1", poleAt(model, near, 505f, 398f, 20f)?.code)
+        assertNull(poleAt(model, near, 700f, 100f, 20f))
+        assertNull(poleAt(model, near.copy(camera = near.camera.copy(zoom = 13.0)), 500f, 400f, 20f))
+    }
+
+    @Test
+    fun theTilesComeFromOneHostOfTheEnvironmentOrThereAreNone() {
+        assertEquals("https://tile.openstreetmap.org/{z}/{x}/{y}.png", tileTemplate(" https://tile.openstreetmap.org/{z}/{x}/{y}.png "))
+        assertEquals("https://tile.openstreetmap.org/17/3/5.png", GeoTile(17, 3, 5).url("https://tile.openstreetmap.org/{z}/{x}/{y}.png"))
+        // Sin URL, sin sus tres huecos, con otro hueco, con el host en un hueco, con otro esquema o con espacios: ninguna.
+        listOf(null, "", "https://tiles.example/{z}/{x}.png", "https://{s}.tiles.example/{z}/{x}/{y}.png", "https://{z}.example/{x}/{y}.png",
+            "file:///tiles/{z}/{x}/{y}.png", "https://tiles.example/{z}/{x}/{y}.png\nX: y", "https://tiles.example/{z}/{z}/{x}/{y}.png")
+            .forEach { assertNull(it, tileTemplate(it)) }
+        assertNull(GeoMapConfig().template)
+
+        // Las teselas que cubren la pantalla, al zoom entero de la cámara.
+        val places = visibleTiles(GeoViewport(GeoCamera(0.5, 0.5, 2.4), 512f, 512f, 256f))
+        assertTrue(places.all { it.tile.z == 2 })
+        assertTrue(places.map { it.tile }.containsAll(listOf(GeoTile(2, 1, 1), GeoTile(2, 2, 2))))
+        // Más cerca que el último zoom con teselas, se estiran las de ese.
+        assertTrue(visibleTiles(GeoViewport(GeoCamera(0.5, 0.5, 21.0), 512f, 512f, 256f)).all { it.tile.z == GeoZoom.MAX_NATIVE })
+    }
+
+    @Test
+    fun theMapIsAskedForItsSelectionKeptOnTheDeviceAndAFailureSaysWhy() = runBlocking {
+        val maps = geoRepository()
+        val selection = GeoSelection(packageId = 1, trackIds = setOf(101, 100))
+
+        // El paquete y cada vía, repetida; lo que llega se guarda tal cual y se lee del dispositivo.
+        assertNull(maps.map(selection).first())
+        assertNull(maps.refresh(selection))
+        assertEquals(listOf("/api/configuration/tracks/map?executionPackageId=1&trackId=100&trackId=101"), service.paths)
+        val stored = maps.map(selection).first()!!
+        assertEquals(now.toEpochMilli(), stored.fetchedAt)
+        assertEquals(listOf("VIA 1", "VIA 2", "VIA 3"), stored.map.tracks.map { it.name })
+        // Sin paquete ni vías, toda la obra: sin parámetros. Cada selección guarda lo suyo.
+        service.paths.clear()
+        assertNull(maps.refresh(GeoSelection()))
+        assertEquals(listOf("/api/configuration/tracks/map"), service.paths)
+
+        // El avance: el mapa de producción de cada vía, y la que falla no deja sin él a las demás.
+        service.paths.clear()
+        service.failing = "/api/production/tracks/102/map"
+        assertEquals(setOf(102L), maps.refreshProgress(listOf(100, 102)))
+        assertEquals(setOf("/api/production/tracks/100/map"), service.paths.toSet())
+        assertEquals(setOf(100L), maps.progress(listOf(100, 102)).first().keys)
+        assertEquals(0.45, maps.progress(listOf(100)).first().getValue(100).ratio!!, 0.0)
+
+        // Un 403 del servicio se dice como cualquier otro error, con lo que dice y su referencia; lo guardado sigue.
+        service.failing = "/api/configuration/tracks/map"
+        service.failingStatus = 403
+        val forbidden = maps.refresh(selection)!!
+        assertEquals(GeoMapFailure.Kind.FORBIDDEN, forbidden.kind)
+        assertEquals("Queda fuera de tu ambito", forbidden.detail)
+        assertEquals("ref-1", forbidden.reference)
+        assertNotNull(maps.map(selection).first())
+        service.failingStatus = 503
+        assertEquals(GeoMapFailure.Kind.UNAVAILABLE, maps.refresh(selection)!!.kind)
+
+        // Sin `production-read`, colorear por avance no existe.
+        assertTrue(maps.progressAllowedNow())
+        assertFalse(geoRepository(production = false).progressAllowedNow())
+    }
+
+    private fun geoRepository(production: Boolean = true): GeoMapRepository {
+        val sessions = sessions(""""mto-configuration-api":{"roles":["config-read"]}""" + if (production) ""","mto-production-api":{"roles":["production-read"]}""" else "")
+        val client = NetworkModule.apiHttpClient(ApiErrorInterceptor(), CorrelationIdInterceptor(), BearerInterceptor(sessions))
+        val api = NetworkModule.retrofit(ApiConfig(server.url("/").toString()), client, NetworkModule.json()).create(GeoMapApi::class.java)
+        return GeoMapRepository(api, database.geoMapDao(), LocalDataOwner(database, Dispatchers.Unconfined), sessions, clock)
+    }
+
+    private fun sessions(resourceAccess: String): SessionManager {
+        val payload = """{"sub":"u-1","preferred_username":"luis.gil","exp":${now.epochSecond + 3600},"resource_access":{$resourceAccess}}"""
+        val encoder = Base64.getUrlEncoder().withoutPadding()
+        val token = TokenSet("${encoder.encodeToString("{}".toByteArray())}.${encoder.encodeToString(payload.toByteArray())}.f", "r", null, now.epochSecond + 3600)
+        val sessions = SessionManager(NoOidc, FixedStore(token), clock, scope)
+        runBlocking { sessions.accessToken() }
+        return sessions
+    }
+
     private fun synchronizer(allowed: Boolean = true): InfrastructureSynchronizer {
         val roles = if (allowed) "\"config-read\"" else ""
         val payload = """{"sub":"u-1","preferred_username":"luis.gil","exp":${now.epochSecond + 3600},"resource_access":{"mto-configuration-api":{"roles":[$roles]}}}"""
@@ -423,7 +641,17 @@ class InfrastructureLayerTest {
 
         private fun json(code: Int, body: String) = MockResponse.Builder().code(code).addHeader("Content-Type", "application/json").body(body).build()
 
+        /** Lo pedido fuera de los `/filter`: el mapa cartográfico y los mapas de producción. */
+        val paths = CopyOnWriteArrayList<String>()
+        @Volatile var failingStatus = 503
+
         override fun dispatch(request: RecordedRequest): MockResponse {
+            val path = request.url.encodedPath
+            if (path.endsWith("/map")) {
+                if (path == failing) return json(failingStatus, """{"status":$failingStatus,"errorCode":"SCP-403","message":"Queda fuera de tu ambito","correlationId":"ref-1"}""")
+                paths += path + (request.url.encodedQuery?.let { "?$it" } ?: "")
+                return json(200, if (path.startsWith("/api/production/")) """{"trackId":100,"ratio":0.45,"poles":[{"code":"P-1","state":"DONE"}],"spans":[]}""" else GEO_MAP)
+            }
             val kind = request.url.encodedPath.removePrefix("/api/configuration/").removeSuffix("/filter")
             if (kind == failing) return json(503, """{"status":503}""")
             val page = request.url.queryParameter("page")!!.toInt()
@@ -458,3 +686,16 @@ class InfrastructureLayerTest {
         override suspend fun clear() = Unit
     }
 }
+
+/** `GET /tracks/map`: dos vías con postes situados y, entre ellas, una sin ninguno; claves de más y nulos que no viajan. */
+private const val GEO_MAP = """{"profiles":2400,"located":5,"future":true,"tracks":[
+    {"id":100,"name":"VIA 1","enabled":true,"executionPackageId":1,"executionPackageName":"EP1","profiles":120,"located":4,"poles":[
+        {"id":1,"code":"P-1","kp":17525.000,"latitude":41.1608,"longitude":-8.6290,"poleType":"HEB200","enabled":true,"index":0,"joinsPrevious":false},
+        {"id":2,"code":"P-2","kp":17575.000,"latitude":41.1612,"longitude":-8.6285,"enabled":true,"index":1,"joinsPrevious":true},
+        {"id":3,"code":"P-3","kp":18000.000,"latitude":41.1700,"longitude":-8.6250,"enabled":true,"index":40,"joinsPrevious":false},
+        {"id":4,"code":"P-4","kp":18050.000,"latitude":41.1704,"longitude":-8.6245,"enabled":false,"index":41,"joinsPrevious":true}]},
+    {"id":101,"name":"VIA 2","enabled":true,"executionPackageId":1,"executionPackageName":"EP1","profiles":80,"located":0,"poles":[]},
+    {"id":102,"name":"VIA 3","enabled":false,"executionPackageId":2,"executionPackageName":"EP2","profiles":60,"located":1,"poles":[
+        {"id":9,"code":"Q-1","kp":"100","latitude":41.1800,"longitude":-8.6200,"index":0}]}],
+  "accessPoints":[{"id":400,"name":"Acceso norte","kind":"PREPARED_ACCESS","trackId":100,"trackName":"VIA 1","kp":17550.000,"latitude":41.1610,"longitude":-8.6288,"enabled":true},
+                  {"id":401,"name":"Sin situar","trackId":100}]}"""

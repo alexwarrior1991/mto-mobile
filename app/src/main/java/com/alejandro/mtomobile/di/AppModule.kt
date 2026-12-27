@@ -4,6 +4,7 @@ import com.alejandro.mtomobile.BuildConfig
 import com.alejandro.mtomobile.core.auth.AuthConfig
 import com.alejandro.mtomobile.core.network.ApiConfig
 import com.alejandro.mtomobile.feature.field.data.FieldConfig
+import com.alejandro.mtomobile.feature.infrastructure.GeoMapConfig
 import dagger.Module
 import dagger.Provides
 import dagger.hilt.InstallIn
@@ -30,4 +31,8 @@ object AppModule {
     @Provides
     @Singleton
     fun fieldConfig(): FieldConfig = FieldConfig(BuildConfig.FIELD_HOST, BuildConfig.FIELD_PORT, BuildConfig.FIELD_TLS)
+
+    @Provides
+    @Singleton
+    fun geoMapConfig(): GeoMapConfig = GeoMapConfig(BuildConfig.MAP_TILES_URL, BuildConfig.MAP_TILES_ATTRIBUTION)
 }

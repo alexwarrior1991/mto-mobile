@@ -255,11 +255,12 @@ private fun downloadLabel(download: PackageDownload?): String = when {
 /* La entrada: buscar, o recorrer paquetes, estaciones y vías. */
 
 @Composable
-fun InfrastructureScreen(onBack: () -> Unit, onOpen: OpenInfra, viewModel: InfraHomeViewModel = hiltViewModel()) {
+fun InfrastructureScreen(onBack: () -> Unit, onOpen: OpenInfra, onOpenMap: () -> Unit = {}, viewModel: InfraHomeViewModel = hiltViewModel()) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     Scaffold(
         topBar = {
             MtoTopBar(stringResource(R.string.infra_title), stringResource(R.string.infra_back), onBack) {
+                if (state.allowed) TextButton(onClick = onOpenMap) { Text(stringResource(R.string.infra_map_open), color = MaterialTheme.colorScheme.onPrimary) }
                 TextButton(onClick = viewModel::onRefresh, enabled = !state.freshness.running) {
                     Text(stringResource(R.string.infra_refresh), color = MaterialTheme.colorScheme.onPrimary)
                 }
