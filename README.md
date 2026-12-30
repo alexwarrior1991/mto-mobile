@@ -277,6 +277,45 @@ respondió Keycloak) queda apuntado con la etiqueta `MtoAuth`:
 "$SDK/platform-tools/adb.exe" logcat -d -s MtoAuth
 ```
 
+### 8. El mapa con su fondo cartográfico
+
+Sin configurar nada, el mapa de Infraestructura se dibuja sobre un fondo liso y no pide nada fuera. Para verlo
+sobre cartografía se le dice de dónde bajar las teselas con dos propiedades de Gradle. El dispositivo necesita salida
+a internet para bajarlas.
+
+1. En `~/.gradle/gradle.properties` (en Windows, `C:\Users\<tú>\.gradle\gradle.properties`), para que valgan también
+   al ejecutar desde Android Studio:
+
+   ```properties
+   mto.mapTilesUrl=https://tile.openstreetmap.org/{z}/{x}/{y}.png
+   mto.mapTilesAttribution=(c) OpenStreetMap contributors
+   ```
+
+   Se escribe `(c)` y no `©`: ese fichero se lee en ISO-8859-1 y el símbolo saldría mal. La URL lleva `{z}`, `{x}` e
+   `{y}` y ningún otro hueco (no vale `{s}`), de un solo host.
+
+2. Volver a instalar: las propiedades entran en la aplicación al compilar, no se leen en marcha.
+
+   ```bash
+   ./gradlew :app:installDebug
+   ```
+
+3. Entrar con un usuario con `config-read`, **Infraestructura → Mapa**, y elegir un paquete que tenga postes con
+   coordenadas (con otro sale el aviso de que ningún poste las tiene, en vez del mapa). Debe verse la cartografía de
+   fondo, con su atribución arriba a la izquierda, bajo la escala.
+
+Si el fondo sale liso:
+
+- **No aparece la atribución**: la URL no ha llegado a la aplicación. La propiedad está mal escrita, la URL no vale, o
+  no se ha vuelto a instalar.
+- **Aparece la atribución pero no las teselas**: el dispositivo no llega al servidor de teselas, o el servidor las
+  rechaza. La aplicación se identifica ante él como `mto-mobile` (su `User-Agent`); el token de la API no se le manda
+  nunca.
+
+Lo ya visto queda en la caché del dispositivo, así que esa zona se ve después sin cobertura. El servidor público de
+OpenStreetMap es para pruebas y uso ligero: para la obra, un proveedor propio o contratado, que se cambia con la misma
+propiedad.
+
 ### Configuración
 
 La configuración del entorno son propiedades de Gradle (en la línea de comandos o en `~/.gradle/gradle.properties`):
