@@ -13,3 +13,5 @@ build/
 .externalNativeBuild
 .cxx
 local.properties
+# Lo que deja el compilador de Kotlin mientras corre
+.kotlin/
