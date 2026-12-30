@@ -74,6 +74,10 @@ interface GeoMapApi {
     /** El mapa de producción de una vía: cómo está cada poste y cada vano. */
     @GET("api/production/tracks/{trackId}/map")
     suspend fun progress(@Path("trackId") trackId: Long): JsonObject
+
+    /** El mapa de mantenimiento de la selección: cómo va la revisión de cada poste y sus defectos. Sin fechas, este año. */
+    @GET("api/maintenance/reports/map")
+    suspend fun maintenance(@Query("executionPackageId") packageId: Long?, @Query("trackId") trackIds: List<Long>): JsonObject
 }
 
 /** Las teselas del fondo, del entorno (`mto.mapTilesUrl` y `mto.mapTilesAttribution`). Sin URL, fondo liso. */
@@ -109,6 +113,26 @@ class GeoMapRepository @Inject constructor(
     val progressAllowed: Flow<Boolean> = sessions.state.map {
         (it as? SessionState.SignedIn)?.session?.has(PRODUCTION_API, "production-read") == true
     }
+
+    /** Quien puede ver el mantenimiento: sin `maintenance-read`, colorear por mantenimiento no existe. */
+    val maintenanceAllowed: Flow<Boolean> = sessions.state.map {
+        (it as? SessionState.SignedIn)?.session?.has(MAINTENANCE_API, "maintenance-read") == true
+    }
+
+    fun maintenanceAllowedNow(): Boolean = (sessions.state.value as? SessionState.SignedIn)?.session?.has(MAINTENANCE_API, "maintenance-read") == true
+
+    /** El mapa de mantenimiento guardado de una selección: en la misma tabla que el cartográfico, con su propia clave. */
+    fun maintenance(selection: GeoSelection): Flow<MaintenanceMapDto?> = dao.map(maintenanceKey(selection)).map { row ->
+        row?.let { stored -> runCatching { json.decodeFromString<MaintenanceMapDto>(stored.json) }.getOrNull() }
+    }
+
+    /** Pide el mapa de mantenimiento de la selección y lo guarda. `null` si ha ido bien. */
+    suspend fun refreshMaintenance(selection: GeoSelection): GeoMapFailure? = guarded {
+        val body = api.maintenance(selection.packageId, selection.trackIds.sorted())
+        dao.saveMap(GeoMapEntity(maintenanceKey(selection), body.toString(), clock.millis()))
+    }
+
+    private fun maintenanceKey(selection: GeoSelection) = "maintenance|${selection.key}"
 
     fun map(selection: GeoSelection): Flow<GeoMapStored?> = dao.map(selection.key).map { row ->
         row?.let { stored -> runCatching { json.decodeFromString<GeoMapDto>(stored.json) }.getOrNull()?.let { GeoMapStored(it, stored.fetchedAt) } }
@@ -175,6 +199,7 @@ class GeoMapRepository @Inject constructor(
 
     companion object {
         const val PRODUCTION_API = "mto-production-api"
+        const val MAINTENANCE_API = "mto-maintenance-api"
         const val PARALLEL = 4
     }
 }
@@ -247,6 +272,8 @@ data class GeoMapUiState(
     val allowed: Boolean = false,
     /** Con `production-read`: se puede colorear por avance. */
     val progressAllowed: Boolean = false,
+    /** Con `maintenance-read`: se puede colorear por cómo va la revisión. */
+    val maintenanceAllowed: Boolean = false,
     val packages: List<InfraSummary> = emptyList(),
     /** Las vías que se ofrecen: con un paquete elegido, las suyas. */
     val trackOptions: List<InfraSummary> = emptyList(),
@@ -272,7 +299,10 @@ class GeoMapViewModel @Inject constructor(
 ) : ViewModel() {
 
     private data class Controls(val selection: GeoSelection, val colorBy: GeoColorBy = GeoColorBy.TRACK, val showAccessPoints: Boolean = true)
-    private data class Fetch(val refreshing: Boolean = false, val failure: GeoMapFailure? = null, val pending: Set<Long> = emptySet(), val failed: Set<Long> = emptySet())
+    private data class Fetch(
+        val refreshing: Boolean = false, val failure: GeoMapFailure? = null, val pending: Set<Long> = emptySet(), val failed: Set<Long> = emptySet(),
+        val maintenanceFailed: Boolean = false,
+    )
 
     private val controls = MutableStateFlow(Controls(GeoSelection(packageId = savedStateHandle.get<Long>(PACKAGE_ID))))
     private val fetch = MutableStateFlow(Fetch())
@@ -284,21 +314,40 @@ class GeoMapViewModel @Inject constructor(
     /** Lo guardado del avance de las vías que tienen algún poste situado. */
     private val progress: Flow<Map<Long, ProductionMapDto>> = stored.map { it?.map.locatedTrackIds() }.distinctUntilChanged().flatMapLatest(repository::progress)
 
-    private val model: Flow<Pair<GeoMapStored?, GeoMapModel?>> = combine(stored, controls.map { it.colorBy }.distinctUntilChanged(), progress, fetch) { stored, colorBy, progress, fetch ->
-        stored to stored?.let { buildGeoMap(it.map, colorBy, if (colorBy == GeoColorBy.PROGRESS) progressStates(it.map, progress, fetch) else emptyMap()) }
-    }.flowOn(defaultDispatcher)
+    private val maintenance: Flow<MaintenanceMapDto?> = controls.map { it.selection }.distinctUntilChanged().flatMapLatest(repository::maintenance)
+
+    private val model: Flow<Pair<GeoMapStored?, GeoMapModel?>> =
+        combine(stored, controls.map { it.colorBy }.distinctUntilChanged(), progress, maintenance, fetch) { stored, colorBy, progress, maintenance, fetch ->
+            stored to stored?.let {
+                buildGeoMap(
+                    it.map, colorBy,
+                    progress = if (colorBy == GeoColorBy.PROGRESS) progressStates(it.map, progress, fetch) else emptyMap(),
+                    // Lo guardado vale; sin nada guardado, cargando mientras se pide y fallo si falló.
+                    maintenance = when {
+                        colorBy != GeoColorBy.MAINTENANCE -> null
+                        maintenance != null -> GeoMaintenance(GeoProgressStatus.READY, maintenance)
+                        fetch.maintenanceFailed -> GeoMaintenance(GeoProgressStatus.ERROR)
+                        else -> GeoMaintenance(GeoProgressStatus.LOADING)
+                    },
+                )
+            }
+        }.flowOn(defaultDispatcher)
 
     val uiState: StateFlow<GeoMapUiState> = combine(
-        combine(infrastructure.allowed, repository.progressAllowed, ::Pair),
+        combine(infrastructure.allowed, repository.progressAllowed, repository.maintenanceAllowed, ::Triple),
         combine(infrastructure.byKind(InfraKind.PACKAGES), infrastructure.byKind(InfraKind.TRACKS), ::Pair),
         controls, fetch, model,
-    ) { (allowed, progressAllowed), (packages, tracks), controls, fetch, (stored, model) ->
+    ) { (allowed, progressAllowed, maintenanceAllowed), (packages, tracks), controls, fetch, (stored, model) ->
         GeoMapUiState(
-            loading = false, allowed = allowed, progressAllowed = progressAllowed, packages = packages,
+            loading = false, allowed = allowed, progressAllowed = progressAllowed, maintenanceAllowed = maintenanceAllowed, packages = packages,
             trackOptions = tracks.filter { controls.selection.packageId == null || it.packageId == controls.selection.packageId },
             selection = controls.selection,
-            // Sin el permiso, «por avance» no hace nada.
-            colorBy = if (progressAllowed) controls.colorBy else GeoColorBy.TRACK,
+            // Sin su permiso, «por avance» y «por mantenimiento» no hacen nada.
+            colorBy = when (controls.colorBy) {
+                GeoColorBy.PROGRESS -> if (progressAllowed) GeoColorBy.PROGRESS else GeoColorBy.TRACK
+                GeoColorBy.MAINTENANCE -> if (maintenanceAllowed) GeoColorBy.MAINTENANCE else GeoColorBy.TRACK
+                GeoColorBy.TRACK -> GeoColorBy.TRACK
+            },
             showAccessPoints = controls.showAccessPoints, refreshing = fetch.refreshing, failure = fetch.failure,
             fetchedAt = stored?.fetchedAt, model = model,
         )
@@ -324,7 +373,26 @@ class GeoMapViewModel @Inject constructor(
     fun onColorBy(colorBy: GeoColorBy) {
         if (colorBy == controls.value.colorBy) return
         controls.update { it.copy(colorBy = colorBy) }
-        if (colorBy == GeoColorBy.PROGRESS) refreshProgress()
+        refreshColouring()
+    }
+
+    /** Lo que el color elegido necesita además del mapa: el avance de cada vía, o el mapa de mantenimiento. */
+    private fun refreshColouring() = when (controls.value.colorBy) {
+        GeoColorBy.PROGRESS -> refreshProgress()
+        GeoColorBy.MAINTENANCE -> refreshMaintenance()
+        GeoColorBy.TRACK -> Unit
+    }
+
+    private fun refreshMaintenance() {
+        progressJob?.cancel()
+        val selection = controls.value.selection
+        progressJob = viewModelScope.launch {
+            if (!repository.maintenanceAllowedNow()) return@launch
+            fetch.update { it.copy(maintenanceFailed = false) }
+            // El que falla lo dice cada vía en su fila, sin aviso aparte; lo guardado se sigue viendo.
+            val failure = repository.refreshMaintenance(selection)
+            fetch.update { it.copy(maintenanceFailed = failure != null) }
+        }
     }
 
     fun onAccessPoints(shown: Boolean) = controls.update { it.copy(showAccessPoints = shown) }
@@ -338,7 +406,7 @@ class GeoMapViewModel @Inject constructor(
         mapJob = viewModelScope.launch {
             val failure = repository.refresh(selection)
             fetch.update { it.copy(refreshing = false, failure = failure) }
-            if (controls.value.colorBy == GeoColorBy.PROGRESS) refreshProgress()
+            refreshColouring()
         }
     }
 

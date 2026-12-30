@@ -76,14 +76,98 @@ data class GeoAccessPointDto(
 data class ProductionMapDto(val ratio: Double? = null, val poles: List<ProductionPoleDto> = emptyList(), val spans: List<ProductionSpanDto> = emptyList())
 
 @Serializable
-data class ProductionPoleDto(val code: String? = null, val kp: NumberText? = null, val state: String? = null)
+data class ProductionPoleDto(val code: String? = null, val kp: NumberText? = null, val state: String? = null, val profileId: NumberText? = null)
 
 @Serializable
 data class ProductionSpanDto(val index: Int? = null, val state: String? = null)
 
+/**
+ * Del mapa de mantenimiento (`GET /reports/map` de mto-maintenance), lo que aquí se lee: de cada vía, cómo va la
+ * revisión de cada poste, sus seccionadores y aisladores con su sitio sobre el eje de los postes (el poste `i` está en
+ * `i`), y sus defectos. `sourceEntityId` es el id del perfil en mto-configuration: con él se casa cada poste.
+ */
+@Serializable
+data class MaintenanceMapDto(val tracks: List<MaintenanceTrackDto> = emptyList())
+
+@Serializable
+data class MaintenanceTrackDto(
+    val trackId: Long? = null,
+    val ratio: Double? = null,
+    val poles: List<MaintenancePoleDto> = emptyList(),
+    val equipment: List<MaintenanceEquipmentDto> = emptyList(),
+    val defects: List<MaintenanceDefectDto> = emptyList(),
+)
+
+@Serializable
+data class MaintenancePoleDto(
+    val id: String? = null,
+    val sourceEntityId: NumberText? = null,
+    val name: String? = null,
+    val kp: NumberText? = null,
+    val state: String? = null,
+    val lastCheckedOn: String? = null,
+    val dueOn: String? = null,
+)
+
+@Serializable
+data class MaintenanceEquipmentDto(
+    val id: String? = null,
+    val type: String? = null,
+    val name: String? = null,
+    val position: Double? = null,
+    val state: String? = null,
+    val lastCheckedOn: String? = null,
+    val dueOn: String? = null,
+)
+
+@Serializable
+data class MaintenanceDefectDto(
+    val id: String? = null,
+    val code: String? = null,
+    val severity: String? = null,
+    val open: Boolean? = null,
+    val description: String? = null,
+    val days: Long? = null,
+    val assetId: String? = null,
+    val assetName: String? = null,
+    val assetType: String? = null,
+    val position: Double? = null,
+)
+
 // ---- el modelo de dibujo
 
-enum class GeoColorBy { TRACK, PROGRESS }
+/** Por vía, por el avance de la obra (mto-production) o por cómo va la revisión (mto-maintenance). */
+enum class GeoColorBy { TRACK, PROGRESS, MAINTENANCE }
+
+/** El mapa de mantenimiento de la selección y cómo va su lectura. */
+data class GeoMaintenance(val status: GeoProgressStatus, val map: MaintenanceMapDto? = null)
+
+/** Lo que mantenimiento dice de un poste o de un equipo: cuándo se revisó, cuándo toca y cuántos defectos tiene. */
+data class GeoCare(val lastCheckedOn: String?, val dueOn: String?, val openDefects: Int, val resolvedDefects: Int)
+
+data class GeoDefect(val code: String, val severity: String?, val open: Boolean, val days: Long?, val description: String?)
+
+enum class GeoMarkKind { EQUIPMENT, DEFECTS }
+
+/**
+ * Una marca de mantenimiento sobre el mapa: un seccionador o un aislador (un cuadrado del color de su revisión, que se
+ * ve con los postes) o los defectos de un sitio (un aviso, siempre a la vista, del color del más grave).
+ * [dx] y [dy]: lo que se aparta de su punto, en dp, para no tapar el poste.
+ */
+data class GeoMark(
+    val id: String,
+    val kind: GeoMarkKind,
+    val point: GeoPoint,
+    val color: Long,
+    val hollow: Boolean,
+    val assetType: String?,
+    val assetName: String,
+    val state: GeoWorkState?,
+    val care: GeoCare?,
+    val defects: List<GeoDefect>,
+    val dx: Float,
+    val dy: Float,
+)
 
 /** Cómo va el mapa de producción de una vía. */
 enum class GeoProgressStatus { LOADING, READY, ERROR }
@@ -122,8 +206,10 @@ data class GeoPole(
     val fill: Long,
     val border: Long,
     val enabled: Boolean,
-    /** Solo por avance. */
+    /** Solo por avance o por mantenimiento. */
     val state: GeoWorkState?,
+    /** Solo por mantenimiento, y solo si mantenimiento conoce el poste. */
+    val care: GeoCare? = null,
 )
 
 data class GeoTrack(
@@ -159,6 +245,8 @@ data class GeoMapModel(
     val located: Int,
     val profiles: Int,
     val bounds: GeoBounds?,
+    /** Solo por mantenimiento: sus equipos y sus defectos, en su sitio. */
+    val marks: List<GeoMark> = emptyList(),
 ) {
     /** Ningún poste de la selección tiene coordenadas: no hay nada que dibujar. */
     val empty: Boolean get() = tracks.none { it.poles.isNotEmpty() }
@@ -181,14 +269,28 @@ object GeoColors {
     const val NONE = 0xFFCED4DA
     const val NONE_BORDER = 0xFFADB5BD
 
+    /** Los del panel y del mapa de mantenimiento de las webs: revisado, en curso y pendiente. */
+    const val CHECKED = 0xFF17804A
+    const val CHECKING = 0xFF80CF9E
+    const val UNCHECKED = 0xFFC5CFC9
+
+    /** Lo que mantenimiento no sabe decir: un equipo sin estado, una gravedad que no se conoce. */
+    const val UNKNOWN = 0xFF868E96
+
+    /** Las gravedades de un defecto, de la más grave a la más leve, con su color. */
+    val SEVERITIES = linkedMapOf("CRITICAL" to 0xFF93164A, "HIGH" to 0xFFE2510F, "MEDIUM" to 0xFFE8A400, "LOW" to 0xFF3B82C4)
+
     fun track(index: Int): Long = TRACKS[((index % TRACKS.size) + TRACKS.size) % TRACKS.size]
 
-    fun state(state: GeoWorkState): Long = when (state) {
-        GeoWorkState.DONE -> DONE
-        GeoWorkState.IN_PROGRESS -> IN_PROGRESS
-        GeoWorkState.PENDING -> PENDING
+    /** El color de un estado: el de la obra o, por mantenimiento, el de la revisión. */
+    fun state(state: GeoWorkState, colorBy: GeoColorBy = GeoColorBy.PROGRESS): Long = when (state) {
+        GeoWorkState.DONE -> if (colorBy == GeoColorBy.MAINTENANCE) CHECKED else DONE
+        GeoWorkState.IN_PROGRESS -> if (colorBy == GeoColorBy.MAINTENANCE) CHECKING else IN_PROGRESS
+        GeoWorkState.PENDING -> if (colorBy == GeoColorBy.MAINTENANCE) UNCHECKED else PENDING
         GeoWorkState.NONE, GeoWorkState.LOADING -> NONE
     }
+
+    fun severity(severity: String?): Long = SEVERITIES[severity] ?: UNKNOWN
 }
 
 /** El relleno de un poste desactivado en el maestro. */
@@ -198,9 +300,17 @@ const val GEO_DISABLED_ALPHA = 0.35f
  * El modelo de dibujo del mapa.
  *
  * @param progress por id de vía, su mapa de producción (solo por avance); la que falta se da por «cargando»
+ * @param maintenance el mapa de mantenimiento de la selección (solo por mantenimiento); sin él, «cargando»
  */
-fun buildGeoMap(response: GeoMapDto?, colorBy: GeoColorBy = GeoColorBy.TRACK, progress: Map<Long, GeoProgress> = emptyMap()): GeoMapModel {
-    val tracks = response?.tracks.orEmpty().mapIndexed { index, track -> geoTrack(track, index, colorBy == GeoColorBy.PROGRESS, progress) }
+fun buildGeoMap(
+    response: GeoMapDto?,
+    colorBy: GeoColorBy = GeoColorBy.TRACK,
+    progress: Map<Long, GeoProgress> = emptyMap(),
+    maintenance: GeoMaintenance? = null,
+): GeoMapModel {
+    val care = if (colorBy == GeoColorBy.MAINTENANCE) MaintenanceIndex(response, maintenance) else null
+    val states = care?.progress ?: progress
+    val tracks = response?.tracks.orEmpty().mapIndexed { index, track -> geoTrack(track, index, colorBy, states, care) }
     val accessPoints = response?.accessPoints.orEmpty().mapNotNull { point ->
         val at = geoPoint(point.latitude, point.longitude) ?: return@mapNotNull null
         GeoAccessPoint(point.id, point.name ?: "#${point.id}", point.kind, point.trackName, point.kp, at, point.enabled != false)
@@ -215,10 +325,12 @@ fun buildGeoMap(response: GeoMapDto?, colorBy: GeoColorBy = GeoColorBy.TRACK, pr
         located = response?.located ?: located,
         profiles = response?.profiles ?: tracks.sumOf { it.profiles },
         bounds = boundsOf(tracks.flatMap { track -> track.poles.map { it.point } }),
+        marks = care?.marks.orEmpty(),
     )
 }
 
-private fun geoTrack(track: GeoTrackDto, index: Int, byProgress: Boolean, progress: Map<Long, GeoProgress>): GeoTrack {
+private fun geoTrack(track: GeoTrackDto, index: Int, colorBy: GeoColorBy, progress: Map<Long, GeoProgress>, care: MaintenanceIndex?): GeoTrack {
+    val byProgress = colorBy != GeoColorBy.TRACK
     val color = GeoColors.track(index)
     val located = track.poles.mapNotNull { pole -> geoPoint(pole.latitude, pole.longitude)?.let { pole to it } }
     val state = if (byProgress && located.isNotEmpty()) progressOf(progress[track.id]) else null
@@ -226,22 +338,22 @@ private fun geoTrack(track: GeoTrackDto, index: Int, byProgress: Boolean, progre
     val name = track.name ?: "#${track.id}"
 
     val poles = located.map { (pole, point) ->
-        val look = if (byProgress) poleLook(production, pole, state?.status) else PoleLook(color, GeoColors.WHITE, null)
+        val look = if (byProgress) poleLook(production, pole, state?.status, colorBy) else PoleLook(color, GeoColors.WHITE, null)
         GeoPole(
             id = pole.id, trackId = track.id, trackName = name, packageId = track.executionPackageId, packageName = track.executionPackageName,
             code = pole.code ?: "#${pole.id}", kp = pole.kp, poleType = pole.poleType, point = point,
-            fill = look.fill, border = look.border, enabled = pole.enabled != false, state = look.state,
+            fill = look.fill, border = look.border, enabled = pole.enabled != false, state = look.state, care = care?.careOf(pole.id),
         )
     }
     return GeoTrack(
         id = track.id, name = name, packageId = track.executionPackageId, packageName = track.executionPackageName, enabled = track.enabled != false,
-        color = if (byProgress) swatch(state) else color,
+        color = if (byProgress) swatch(state, colorBy) else color,
         profiles = track.profiles ?: located.size,
         // Los situados son los que se dibujan; de cuántos, lo dice el servicio.
         located = located.size,
         progressStatus = state?.status,
         ratio = state?.takeIf { it.status == GeoProgressStatus.READY }?.map?.ratio,
-        segments = segmentsOf(located) { from, to -> if (byProgress) spanLook(production, from, to) else color to false },
+        segments = segmentsOf(located) { from, to -> if (byProgress) spanLook(production, from, to, colorBy) else color to false },
         poles = poles,
         bounds = boundsOf(poles.map { it.point }),
     )
@@ -280,17 +392,25 @@ private fun progressOf(own: GeoProgress?): GeoProgress = when {
     else -> own
 }
 
-/** Los postes de producción por su código (el mismo puede estar dos veces en una vía) y sus vanos por su puesto. */
+/**
+ * Los postes de producción por su código (el mismo puede estar dos veces en una vía), y por el id de su perfil si lo
+ * dicen, y sus vanos por su puesto.
+ */
 private class ProductionIndex(map: ProductionMapDto) {
     val poles = map.poles
     private val spans = map.spans
-    val byCode: Map<String, List<Int>> = poles.withIndex().groupBy({ it.value.code.orEmpty() }, { it.index })
+    private val byCode: Map<String, List<Int>> = poles.withIndex().groupBy({ it.value.code.orEmpty() }, { it.index })
+    private val byProfile: Map<String, Int> = poles.withIndex().mapNotNull { (index, pole) -> pole.profileId?.let { it to index } }.toMap()
+
+    /** Dónde está ese poste: por su perfil si quien colorea los dice, y si no, por su código. */
+    fun indexesOf(pole: GeoPoleDto): List<Int> =
+        if (byProfile.isNotEmpty()) listOfNotNull(byProfile[pole.id.toString()]) else byCode[pole.code.orEmpty()].orEmpty()
 
     fun spanAt(index: Int): ProductionSpanDto? = spans.firstOrNull { it.index == index } ?: spans.getOrNull(index)?.takeIf { it.index == null }
 
-    /** El poste de producción con el mismo código; si hay varios, el de su mismo KP. */
+    /** El poste de producción de ese perfil o con su mismo código; si hay varios, el de su mismo KP. */
     fun poleOf(pole: GeoPoleDto): ProductionPoleDto? {
-        val indexes = byCode[pole.code.orEmpty()].orEmpty()
+        val indexes = indexesOf(pole)
         if (indexes.isEmpty()) return null
         return poles[indexes.firstOrNull { sameNumber(poles[it].kp, pole.kp) } ?: indexes.first()]
     }
@@ -298,29 +418,130 @@ private class ProductionIndex(map: ProductionMapDto) {
 
 private data class PoleLook(val fill: Long, val border: Long, val state: GeoWorkState?)
 
-private fun poleLook(production: ProductionIndex?, pole: GeoPoleDto, status: GeoProgressStatus?): PoleLook {
+private fun poleLook(production: ProductionIndex?, pole: GeoPoleDto, status: GeoProgressStatus?, colorBy: GeoColorBy): PoleLook {
     if (production == null) return PoleLook(GeoColors.NONE, GeoColors.WHITE, if (status == GeoProgressStatus.LOADING) GeoWorkState.LOADING else GeoWorkState.NONE)
     val known = workState(production.poleOf(pole)?.state)
     // Lo que no casa va hueco, con el borde gris: un relleno gris claro se confundiría con «Pendiente».
-    return if (known != null) PoleLook(GeoColors.state(known), GeoColors.WHITE, known) else PoleLook(GeoColors.WHITE, GeoColors.NONE_BORDER, GeoWorkState.NONE)
+    return if (known != null) PoleLook(GeoColors.state(known, colorBy), GeoColors.WHITE, known) else PoleLook(GeoColors.WHITE, GeoColors.NONE_BORDER, GeoWorkState.NONE)
 }
 
-/** El vano de producción entre esos dos mismos códigos, seguidos: su estado; lo demás, gris a trazos. */
-private fun spanLook(production: ProductionIndex?, from: GeoPoleDto, to: GeoPoleDto): Pair<Long, Boolean> {
+/** El vano de producción entre esos dos mismos postes, seguidos: su estado; lo demás, gris a trazos. */
+private fun spanLook(production: ProductionIndex?, from: GeoPoleDto, to: GeoPoleDto, colorBy: GeoColorBy): Pair<Long, Boolean> {
     if (production == null) return GeoColors.NONE to false
-    val next = to.code.orEmpty()
-    for (index in production.byCode[from.code.orEmpty()].orEmpty()) {
-        val following = production.poles.getOrNull(index + 1) ?: continue
-        if (following.code.orEmpty() != next) continue
-        workState(production.spanAt(index)?.state)?.let { return GeoColors.state(it) to false }
+    val next = production.indexesOf(to)
+    for (index in production.indexesOf(from)) {
+        if (index + 1 !in next) continue
+        workState(production.spanAt(index)?.state)?.let { return GeoColors.state(it, colorBy) to false }
     }
     return GeoColors.NONE_BORDER to true
 }
 
 /** La muestra de una vía por avance: gris mientras no hay datos, y después el color del estado de la vía entera. */
-private fun swatch(state: GeoProgress?): Long {
+private fun swatch(state: GeoProgress?, colorBy: GeoColorBy): Long {
     val ratio = state?.takeIf { it.status == GeoProgressStatus.READY }?.map?.ratio?.takeIf { it.isFinite() } ?: return GeoColors.NONE
-    return GeoColors.state(if (ratio >= 1) GeoWorkState.DONE else if (ratio > 0) GeoWorkState.IN_PROGRESS else GeoWorkState.PENDING)
+    return GeoColors.state(if (ratio >= 1) GeoWorkState.DONE else if (ratio > 0) GeoWorkState.IN_PROGRESS else GeoWorkState.PENDING, colorBy)
+}
+
+/**
+ * El mantenimiento sobre el mapa (`geoMapMaintenance.js` de mto-frontend): de lo que responde mto-maintenance y de los
+ * postes con coordenadas, a lo que pinta el mapa. Cada poste y el vano que sale de él van del color de su revisión; los
+ * seccionadores y los aisladores, en su sitio, y encima, los defectos. Dónde va cada cosa lo dice el servicio
+ * (`position`, sobre los postes de su vía en su orden): aquí solo se pasa a coordenadas, entre los dos postes que la
+ * tienen en medio. Lo que no tiene sitio, o cae donde ningún poste está situado, no se pinta.
+ */
+private class MaintenanceIndex(response: GeoMapDto?, maintenance: GeoMaintenance?) {
+    private val status = maintenance?.status ?: GeoProgressStatus.LOADING
+    private val tracks = maintenance?.map?.takeIf { status == GeoProgressStatus.READY }?.tracks.orEmpty().filter { it.trackId != null }
+    private val byTrack = tracks.associateBy { it.trackId }
+    private val poles: Map<String, Pair<MaintenancePoleDto, MaintenanceTrackDto>> =
+        tracks.flatMap { track -> track.poles.mapNotNull { pole -> pole.sourceEntityId?.let { it to (pole to track) } } }.toMap()
+
+    /** El avance de cada vía con la forma de un mapa de producción: sus postes por su perfil y, de cada vano, el estado del poste del que sale. */
+    val progress: Map<Long, GeoProgress> = response?.tracks.orEmpty().associate { track ->
+        val own = byTrack[track.id]
+        track.id to when {
+            status != GeoProgressStatus.READY || maintenance?.map == null -> GeoProgress(if (status == GeoProgressStatus.READY) GeoProgressStatus.ERROR else status)
+            // Una vía de la que mantenimiento no dice nada se queda sin datos: no es un fallo.
+            own == null -> GeoProgress(GeoProgressStatus.READY, ProductionMapDto())
+            else -> {
+                val states = own.poles.map { checkState(it.state) }
+                GeoProgress(
+                    GeoProgressStatus.READY,
+                    ProductionMapDto(
+                        own.ratio,
+                        own.poles.mapIndexed { index, pole -> ProductionPoleDto(pole.name, pole.kp, states[index], pole.sourceEntityId ?: "") },
+                        states.mapIndexed { index, state -> ProductionSpanDto(index, state) },
+                    ),
+                )
+            }
+        }
+    }
+
+    val marks: List<GeoMark> = tracks.flatMap { track ->
+        val coordinates = response?.tracks.orEmpty().firstOrNull { it.id == track.trackId }?.poles.orEmpty()
+            .mapNotNull { pole -> geoPoint(pole.latitude, pole.longitude)?.let { pole.id.toString() to it } }.toMap()
+        val equipment = track.equipment.mapNotNull { item ->
+            val place = between(track, coordinates, item.position) ?: return@mapNotNull null
+            val state = workState(checkState(item.state))
+            GeoMark(
+                id = "equipment-${item.id}", kind = GeoMarkKind.EQUIPMENT, point = place,
+                color = state?.let { GeoColors.state(it, GeoColorBy.MAINTENANCE) } ?: GeoColors.UNKNOWN, hollow = false,
+                assetType = item.type, assetName = item.name.orEmpty(), state = state ?: GeoWorkState.NONE,
+                care = careOf(track, item.id, item.lastCheckedOn, item.dueOn), defects = defectsOf(track, item.id),
+                // Un seccionador va en su poste: se aparta para que se vean los dos.
+                dx = if (item.type == "DISCONNECTOR") 11f else 0f, dy = 0f,
+            )
+        }
+        // Los defectos de una vía por su activo y su sitio: un tramo puede tenerlos en varios.
+        val pins = track.defects.filter { it.position != null }.groupBy { "${it.assetId}@${it.position}" }.values.mapNotNull { members ->
+            val place = between(track, coordinates, members.first().position) ?: return@mapNotNull null
+            val defects = sorted(members)
+            val worst = defects.first()
+            GeoMark(
+                id = "defect-${worst.id}", kind = GeoMarkKind.DEFECTS, point = place, color = GeoColors.severity(worst.severity), hollow = worst.open != true,
+                assetType = worst.assetType, assetName = worst.assetName.orEmpty(), state = null, care = null, defects = defects.map(::geoDefect), dx = 0f, dy = -13f,
+            )
+        }
+        equipment + pins
+    }
+
+    /** Lo que mantenimiento dice del poste de ese perfil. */
+    fun careOf(profileId: Long): GeoCare? = poles[profileId.toString()]?.let { (pole, track) -> careOf(track, pole.id, pole.lastCheckedOn, pole.dueOn) }
+
+    private fun careOf(track: MaintenanceTrackDto, assetId: String?, lastCheckedOn: String?, dueOn: String?): GeoCare {
+        val defects = track.defects.filter { assetId != null && it.assetId == assetId }
+        val open = defects.count { it.open == true }
+        return GeoCare(lastCheckedOn, dueOn, open, defects.size - open)
+    }
+
+    private fun defectsOf(track: MaintenanceTrackDto, assetId: String?): List<GeoDefect> =
+        sorted(track.defects.filter { assetId != null && it.assetId == assetId }).map(::geoDefect)
+
+    /** Los abiertos primero; de ellos, los más graves, y de los iguales, los más viejos. */
+    private fun sorted(defects: List<MaintenanceDefectDto>): List<MaintenanceDefectDto> {
+        val order = GeoColors.SEVERITIES.keys.toList()
+        return defects.sortedWith(
+            compareByDescending<MaintenanceDefectDto> { it.open == true }
+                .thenBy { order.indexOf(it.severity).let { rank -> if (rank < 0) order.size else rank } }
+                .thenByDescending { it.days ?: 0 },
+        )
+    }
+
+    private fun geoDefect(defect: MaintenanceDefectDto) = GeoDefect(defect.code ?: "", defect.severity, defect.open == true, defect.days, defect.description)
+
+    /** Las coordenadas de una posición: las de su poste o, entre dos, la parte que toque; con uno solo situado, las de ese. */
+    private fun between(track: MaintenanceTrackDto, coordinates: Map<String, GeoPoint>, position: Double?): GeoPoint? {
+        if (position == null || !position.isFinite() || track.poles.isEmpty()) return null
+        val at = position.coerceIn(0.0, (track.poles.size - 1).toDouble())
+        val from = coordinates[track.poles[floor(at).toInt()].sourceEntityId]
+        val to = coordinates[track.poles[kotlin.math.ceil(at).toInt()].sourceEntityId]
+        if (from == null || to == null) return from ?: to
+        val part = at - floor(at)
+        return GeoPoint(from.lat + (to.lat - from.lat) * part, from.lng + (to.lng - from.lng) * part)
+    }
+
+    /** Un estado de revisión de mto-maintenance, dicho como uno de obra: revisado es hecho. */
+    private fun checkState(state: String?): String? = if (state == "CHECKED") "DONE" else state
 }
 
 /** Un estado de mto-production; uno que esta aplicación no conoce no es ninguno. */
@@ -467,9 +688,37 @@ fun findPoles(model: GeoMapModel, query: String, limit: Int = 8): List<GeoPole> 
     return (matches.filter { it.second.startsWith(wanted) } + matches.filterNot { it.second.startsWith(wanted) }).take(limit).map { it.first }
 }
 
+/**
+ * La marca de mantenimiento más cercana a un toque. Los avisos de defectos se ven siempre; los equipos, con los postes.
+ * [density]: los píxeles de un dp, para lo que cada marca se aparta de su punto.
+ */
+fun markAt(model: GeoMapModel, viewport: GeoViewport, x: Float, y: Float, radius: Float, density: Float): GeoMark? =
+    model.marks.asSequence()
+        .filter { it.kind == GeoMarkKind.DEFECTS || viewport.camera.zoom >= GeoZoom.POLES }
+        .map { mark ->
+            val dx = viewport.screenX(mark.point.x) + mark.dx * density - x
+            val dy = viewport.screenY(mark.point.y) + mark.dy * density - y
+            mark to dx * dx + dy * dy
+        }
+        .filter { it.second <= radius * radius }
+        // A igual distancia, el aviso gana al equipo.
+        .minWithOrNull(compareBy<Pair<GeoMark, Float>> { it.second }.thenBy { it.first.kind != GeoMarkKind.DEFECTS })?.first
+
 fun accessPointAt(model: GeoMapModel, viewport: GeoViewport, x: Float, y: Float, radius: Float): GeoAccessPoint? =
     model.accessPoints.map { it to (viewport.screenX(it.point.x) - x).let { dx -> dx * dx } + (viewport.screenY(it.point.y) - y).let { dy -> dy * dy } }
         .filter { it.second <= radius * radius }.minByOrNull { it.second }?.first
+
+/**
+ * Un punto para la aplicación de mapas del teléfono (`geo:`), con su nombre: «cómo llegar» a un poste. Las coordenadas,
+ * con seis decimales y punto; el nombre lo codifica quien abre el enlace.
+ */
+fun directionsUri(point: GeoPoint, encodedLabel: String): String {
+    val at = String.format(java.util.Locale.ROOT, "%.6f,%.6f", point.lat, point.lng)
+    return "geo:$at?q=$at($encodedLabel)"
+}
+
+/** Un día del servicio, 2026-03-01, como 01/03/2026: sin pasar por ninguna zona. Lo que no lo es, nada. */
+fun dayText(day: String?): String? = Regex("^(\\d{4})-(\\d{2})-(\\d{2})$").find(day.orEmpty())?.destructured?.let { (year, month, date) -> "$date/$month/$year" }
 
 // ---- las teselas del fondo
 

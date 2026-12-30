@@ -190,19 +190,22 @@ private fun StripCanvas(row: StripRow) {
     val pending = MaterialTheme.colorScheme.outlineVariant
     val summary = stringResource(
         R.string.production_strip_row_summary, row.activity.name,
-        row.cells.count { it == CellState.DONE }, row.cells.count { it == CellState.DRAFT }, row.cells.count { it == CellState.PENDING },
-    )
+        row.cells.count { it?.counts == true }, row.cells.count { it == CellState.DRAFT }, row.cells.count { it == CellState.PENDING },
+    ) + row.cells.count { it == CellState.MANUAL }.let { manual -> if (manual > 0) " · " + stringResource(R.string.production_strip_row_manual, manual) else "" }
+    val mark = MaterialTheme.colorScheme.onPrimary
     Canvas(Modifier.width(CELL * row.cells.size).height(CELL).semantics { contentDescription = summary }) {
         val side = CELL.toPx()
         val gap = 2.dp.toPx()
         row.cells.forEachIndexed { index, state ->
             val color = when (state) {
-                CellState.DONE -> done
+                CellState.DONE, CellState.MANUAL -> done
                 CellState.DRAFT -> draft
                 CellState.PENDING -> pending
                 null -> return@forEachIndexed
             }
             drawRect(color, topLeft = Offset(index * side, 0f), size = Size(side - gap, side - gap))
+            // Puesta a mano: hecha, con su punto.
+            if (state == CellState.MANUAL) drawCircle(mark, (side - gap) / 5f, Offset(index * side + (side - gap) / 2f, (side - gap) / 2f))
         }
     }
 }
@@ -211,15 +214,19 @@ private fun StripCanvas(row: StripRow) {
 private fun Legend() {
     Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
         LegendItem(MaterialTheme.colorScheme.primary, stringResource(R.string.production_cell_done))
+        LegendItem(MaterialTheme.colorScheme.primary, stringResource(R.string.production_cell_manual), MaterialTheme.colorScheme.onPrimary)
         LegendItem(MaterialTheme.colorScheme.tertiary, stringResource(R.string.production_cell_draft))
         LegendItem(MaterialTheme.colorScheme.outlineVariant, stringResource(R.string.production_cell_pending))
     }
 }
 
 @Composable
-private fun LegendItem(color: Color, label: String) {
+private fun LegendItem(color: Color, label: String, mark: Color? = null) {
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-        Canvas(Modifier.size(12.dp)) { drawRect(color) }
+        Canvas(Modifier.size(12.dp)) {
+            drawRect(color)
+            if (mark != null) drawCircle(mark, size.minDimension / 5f)
+        }
         Text(label, style = MaterialTheme.typography.bodySmall)
     }
 }
@@ -237,6 +244,9 @@ private fun WireRunCard(run: WireRunProgress) {
                 Row {
                     Text(metres.activity, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
                     Text(stringResource(R.string.production_metres, formatQuantity(metres.done).ifEmpty { "0" }), style = MaterialTheme.typography.bodyMedium)
+                }
+                if (metres.manual.signum() > 0) {
+                    Text(stringResource(R.string.production_metres_manual, formatQuantity(metres.manual)), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 if (metres.draft.signum() > 0) {
                     Text(

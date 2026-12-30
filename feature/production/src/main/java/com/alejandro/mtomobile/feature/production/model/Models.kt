@@ -150,12 +150,22 @@ data class ActivityProgress(val code: String, val name: String, val total: BigDe
 
 data class TrackProgress(val trackId: Long, val label: String, val packageLabel: String?, val ratio: BigDecimal?, val activities: List<ActivityProgress>)
 
-/** El estado de una celda de la tira: una actividad sobre un elemento. Uno que no se conoce se pinta como pendiente. */
+/**
+ * El estado de una celda de la tira: una actividad sobre un elemento. Uno que no se conoce se pinta como pendiente.
+ * `MANUAL` es una hecha que alguien puso a mano, sin parte: cuenta como hecha, y se dice.
+ */
 enum class CellState {
-    DONE, DRAFT, PENDING;
+    DONE, MANUAL, DRAFT, PENDING;
+
+    val counts: Boolean get() = this == DONE || this == MANUAL
 
     companion object {
-        fun of(value: String?): CellState = entries.firstOrNull { it.name == value } ?: PENDING
+        /** `MANUAL` no es un estado del servicio: es `DONE` con su `markingId`. */
+        fun of(value: String?, markingId: String? = null): CellState = when {
+            value == DONE.name -> if (markingId != null) MANUAL else DONE
+            value == DRAFT.name -> DRAFT
+            else -> PENDING
+        }
     }
 }
 
@@ -165,7 +175,8 @@ data class StripRow(val activity: ActivityProgress, val cells: List<CellState?>)
 /** Los elementos de un tipo (perfiles, ménsulas…) con sus filas; el primero y el último, para situarse. */
 data class StripGroup(val type: String, val count: Int, val first: String, val last: String, val rows: List<StripRow>)
 
-data class WireRunMetres(val activity: String, val done: BigDecimal, val draft: BigDecimal)
+/** `manual`: de lo hecho, lo que se puso a mano. */
+data class WireRunMetres(val activity: String, val done: BigDecimal, val draft: BigDecimal, val manual: BigDecimal = BigDecimal.ZERO)
 
 data class WireRunProgress(val code: String, val startKp: BigDecimal?, val endKp: BigDecimal?, val lengthM: BigDecimal?, val metres: List<WireRunMetres>)
 

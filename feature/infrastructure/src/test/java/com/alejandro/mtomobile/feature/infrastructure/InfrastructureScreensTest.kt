@@ -259,6 +259,29 @@ class InfrastructureScreensTest {
         compose.onNodeWithText("No pole on the map has that code.").assertIsDisplayed()
     }
 
+    @Test
+    fun byMaintenanceThePoleSaysItsCheckAndADefectIsToldWhereItIs() {
+        show("map-maintenance-phone") { GeoMapContent(mapState(GeoColorBy.MAINTENANCE), onOpen = open) }
+        // La leyenda de la revisión, que en un teléfono empieza plegada para no tapar el mapa; el avance es el de mantenimiento.
+        compose.onNodeWithText("No maintenance data").assertIsDisplayed()
+        compose.onNodeWithText("Legend").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText("Checked").assertIsDisplayed()
+        compose.onNodeWithText("Open defect").assertIsDisplayed()
+        compose.onNodeWithText("50 %").assertIsDisplayed()
+        // En la leyenda y en la fila de la vía de la que mantenimiento no dice nada.
+        compose.onAllNodesWithText("No maintenance data").assertCountEquals(2)
+
+        // Buscar el poste y elegirlo: su revisión, cuándo le toca y sus defectos; y cómo llegar a él.
+        compose.onNodeWithText("Find a pole").performTextInput("p-1")
+        compose.onNodeWithText("17+525 · VIA 1").performClick()
+        compose.waitForIdle()
+        System.getenv("MTO_SCREENSHOTS")?.let { capture(it, "map-maintenance-pole-phone") }
+        compose.onNodeWithText("01/03/2026").assertIsDisplayed()
+        compose.onNodeWithText("Open defects").assertIsDisplayed()
+        compose.onNodeWithText("Directions").assertIsDisplayed()
+    }
+
     private fun capture(folder: String, name: String) {
         val bitmap = compose.onRoot().captureToImage().asAndroidBitmap()
         File(folder).mkdirs()
@@ -282,10 +305,19 @@ class InfrastructureScreensTest {
         val production = ProductionMapDto(0.45, listOf(ProductionPoleDto("P-1", state = "DONE"), ProductionPoleDto("P-2", state = "IN_PROGRESS"), ProductionPoleDto("P-3", state = "PENDING")),
             listOf(ProductionSpanDto(0, "DONE"), ProductionSpanDto(1, "IN_PROGRESS")))
         val progress = mapOf(100L to GeoProgress(GeoProgressStatus.READY, production), 102L to GeoProgress(GeoProgressStatus.ERROR))
+        val maintenance = MaintenanceMapDto(listOf(MaintenanceTrackDto(
+            trackId = 100, ratio = 0.5,
+            poles = listOf(MaintenancePoleDto("a-1", "1", "P-1", "17525", "CHECKED", "2026-03-01", "2026-09-01"), MaintenancePoleDto("a-2", "2", "P-2", "17575", "IN_PROGRESS"), MaintenancePoleDto("a-3", "3", "P-3", "17625", "PENDING")),
+            equipment = listOf(MaintenanceEquipmentDto("e-1", "DISCONNECTOR", "SEC-A", 1.0, "CHECKED"), MaintenanceEquipmentDto("e-2", "SECTION_INSULATOR", "AS-1", 1.5, "PENDING")),
+            defects = listOf(
+                MaintenanceDefectDto("d-1", "DEF-000012", "HIGH", true, "Péndola suelta", 12, "a-1", "P-1", "PROFILE", 0.0),
+                MaintenanceDefectDto("d-2", "DEF-000013", "MEDIUM", false, null, 3, "a-3", "P-3", "PROFILE", 2.0),
+            ),
+        )))
         return GeoMapUiState(
-            loading = false, allowed = true, progressAllowed = colorBy == GeoColorBy.PROGRESS,
+            loading = false, allowed = true, progressAllowed = colorBy != GeoColorBy.TRACK, maintenanceAllowed = colorBy != GeoColorBy.TRACK,
             packages = listOf(summary(InfraKind.PACKAGES, 1, "EP1")), trackOptions = listOf(summary(InfraKind.TRACKS, 100, "VIA 1", packageId = 1)),
-            colorBy = colorBy, fetchedAt = System.currentTimeMillis() - 3_600_000, model = buildGeoMap(response, colorBy, progress),
+            colorBy = colorBy, fetchedAt = System.currentTimeMillis() - 3_600_000, model = buildGeoMap(response, colorBy, progress, GeoMaintenance(GeoProgressStatus.READY, maintenance)),
         )
     }
 

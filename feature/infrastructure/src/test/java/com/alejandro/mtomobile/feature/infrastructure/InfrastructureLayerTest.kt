@@ -473,6 +473,67 @@ class InfrastructureLayerTest {
     }
 
     @Test
+    fun byMaintenanceEachPoleTakesTheStateOfItsCheckAndTheDefectsGoWhereTheServiceSays() {
+        val maintenance: MaintenanceMapDto = json.decodeFromString(MAINTENANCE_MAP)
+        val model = buildGeoMap(geoResponse(), GeoColorBy.MAINTENANCE, maintenance = GeoMaintenance(GeoProgressStatus.READY, maintenance))
+        val via1 = model.tracks.first { it.id == 100L }
+
+        // Cada poste se casa por el id de su perfil, no por su código, y va del color de su revisión; revisado es hecho.
+        assertEquals(listOf(GeoWorkState.DONE, GeoWorkState.IN_PROGRESS, GeoWorkState.PENDING, GeoWorkState.NONE), via1.poles.map { it.state })
+        assertEquals(listOf(GeoColors.CHECKED, GeoColors.CHECKING, GeoColors.UNCHECKED, GeoColors.WHITE), via1.poles.map { it.fill })
+        // Cada vano, el estado del poste del que sale; del que mantenimiento no conoce, gris a trazos.
+        assertEquals(listOf(GeoColors.CHECKED to false, GeoColors.NONE_BORDER to true), via1.segments.map { it.color to it.dashed })
+        assertEquals(0.5, via1.ratio!!, 0.0)
+        assertEquals(GeoColors.CHECKING, via1.color)
+
+        // Lo que mantenimiento dice de cada poste: su última revisión, cuándo le toca y sus defectos.
+        assertEquals(GeoCare("2026-03-01", "2026-09-01", 1, 1), via1.poles[0].care)
+        assertEquals(GeoCare(null, null, 0, 0), via1.poles[1].care)
+        assertNull(via1.poles[3].care)
+        assertEquals("01/03/2026", dayText("2026-03-01"))
+        assertNull(dayText("ayer"))
+
+        // Un seccionador en su poste, apartado; un aislador entre dos, donde dice su posición; sin sitio, no se pinta.
+        val equipment = model.marks.filter { it.kind == GeoMarkKind.EQUIPMENT }
+        assertEquals(listOf("SEC-A", "AS-1"), equipment.map { it.assetName })
+        assertEquals(41.1608, equipment[0].point.lat, 1e-9)
+        assertEquals(11f, equipment[0].dx)
+        assertEquals(GeoColors.CHECKED, equipment[0].color)
+        assertEquals((41.1608 + 41.1612) / 2, equipment[1].point.lat, 1e-9)
+        // Uno con un estado que no se conoce se pinta, sin color de revisión.
+        assertEquals(GeoColors.UNKNOWN, equipment[1].color)
+
+        // Los defectos de un sitio son un aviso, del color del más grave de los abiertos, con todos dentro en su orden.
+        val pins = model.marks.filter { it.kind == GeoMarkKind.DEFECTS }
+        assertEquals(1, pins.size)
+        assertEquals(listOf("DEF-2", "DEF-1"), pins[0].defects.map { it.code })
+        assertEquals(GeoColors.severity("HIGH"), pins[0].color)
+        assertFalse(pins[0].hollow)
+        assertEquals("P-1", pins[0].assetName)
+
+        // Tocar: el aviso gana al equipo y al poste, y los equipos solo se tocan donde se ven.
+        val near = GeoViewport(GeoCamera(via1.poles[0].point.x, via1.poles[0].point.y, 17.0), 1000f, 800f, 256f)
+        assertEquals(GeoMarkKind.DEFECTS, markAt(model, near, 500f, 387f, 10f, 1f)?.kind)
+        assertEquals("SEC-A", markAt(model, near, 511f, 400f, 6f, 1f)?.assetName)
+        assertNull(markAt(model, near.copy(camera = near.camera.copy(zoom = 12.0)), 511f, 400f, 6f, 1f))
+
+        // Una vía de la que mantenimiento no dice nada se queda sin datos, sin ser un fallo; la que es de otra, igual.
+        val other = model.tracks.first { it.id == 102L }
+        assertEquals(GeoProgressStatus.READY, other.progressStatus)
+        assertNull(other.ratio)
+        assertEquals(listOf(GeoWorkState.NONE), other.poles.map { it.state })
+
+        // Mientras llega, todo en gris; si falla, lo dice cada vía; por vía o por avance, nada de esto existe.
+        val loading = buildGeoMap(geoResponse(), GeoColorBy.MAINTENANCE).tracks.first()
+        assertEquals(GeoProgressStatus.LOADING, loading.progressStatus)
+        assertEquals(GeoProgressStatus.ERROR, buildGeoMap(geoResponse(), GeoColorBy.MAINTENANCE, maintenance = GeoMaintenance(GeoProgressStatus.ERROR)).tracks.first().progressStatus)
+        assertTrue(buildGeoMap(geoResponse(), GeoColorBy.PROGRESS, maintenance = GeoMaintenance(GeoProgressStatus.READY, maintenance)).marks.isEmpty())
+
+        // «Cómo llegar»: el punto, con seis decimales, para la aplicación de mapas.
+        assertEquals("geo:41.160800,-8.629000?q=41.160800,-8.629000(P-1)", directionsUri(via1.poles[0].point, "P-1"))
+    }
+
+    @Test
     fun theMapGoesFromALatitudeAndALongitudeToAPixelAndBack() {
         val bounds = GeoBounds(41.1608, -8.6290, 41.1800, -8.6200)
         val camera = fitCamera(bounds, 1000f, 800f, 256f, 40f)
@@ -572,6 +633,19 @@ class InfrastructureLayerTest {
         service.failingStatus = 503
         assertEquals(GeoMapFailure.Kind.UNAVAILABLE, maps.refresh(selection)!!.kind)
 
+        // El mapa de mantenimiento de la misma selección se guarda aparte, y su fallo no toca lo guardado.
+        service.failing = null
+        service.paths.clear()
+        assertNull(maps.maintenance(selection).first())
+        assertNull(maps.refreshMaintenance(selection))
+        assertEquals(listOf("/api/maintenance/reports/map?executionPackageId=1&trackId=100&trackId=101"), service.paths)
+        assertEquals(listOf(100L, null), maps.maintenance(selection).first()!!.tracks.map { it.trackId })
+        assertNotNull(maps.map(selection).first())
+        service.failing = "/api/maintenance/reports/map"
+        assertEquals(GeoMapFailure.Kind.UNAVAILABLE, maps.refreshMaintenance(selection)!!.kind)
+        assertNotNull(maps.maintenance(selection).first())
+        assertFalse(maps.maintenanceAllowedNow())
+
         // Sin `production-read`, colorear por avance no existe.
         assertTrue(maps.progressAllowedNow())
         assertFalse(geoRepository(production = false).progressAllowedNow())
@@ -658,7 +732,7 @@ class InfrastructureLayerTest {
             if (path.endsWith("/map")) {
                 if (path == failing) return json(failingStatus, """{"status":$failingStatus,"errorCode":"SCP-403","message":"Queda fuera de tu ambito","correlationId":"ref-1"}""")
                 paths += path + (request.url.encodedQuery?.let { "?$it" } ?: "")
-                return json(200, if (path.startsWith("/api/production/")) """{"trackId":100,"ratio":0.45,"poles":[{"code":"P-1","state":"DONE"}],"spans":[]}""" else GEO_MAP)
+                return json(200, if (path.startsWith("/api/maintenance/")) MAINTENANCE_MAP else if (path.startsWith("/api/production/")) """{"trackId":100,"ratio":0.45,"poles":[{"code":"P-1","state":"DONE"}],"spans":[]}""" else GEO_MAP)
             }
             val kind = request.url.encodedPath.removePrefix("/api/configuration/").removeSuffix("/filter")
             if (kind == failing) return json(503, """{"status":503}""")
@@ -707,3 +781,21 @@ private const val GEO_MAP = """{"profiles":2400,"located":5,"future":true,"track
         {"id":9,"code":"Q-1","kp":"100","latitude":41.1800,"longitude":-8.6200,"index":0}]}],
   "accessPoints":[{"id":400,"name":"Acceso norte","kind":"PREPARED_ACCESS","trackId":100,"trackName":"VIA 1","kp":17550.000,"latitude":41.1610,"longitude":-8.6288,"enabled":true},
                   {"id":401,"name":"Sin situar","trackId":100}]}"""
+
+/**
+ * `GET /reports/map` de mto-maintenance: la vía 100 con tres postes (el cuarto no lo conoce), un seccionador en el
+ * primero, un aislador entre el primero y el segundo, otro sin sitio, y dos defectos del primer poste; y lo que no es
+ * de ninguna vía, que no se pinta.
+ */
+private const val MAINTENANCE_MAP = """{"generatedAt":"2026-12-30T08:00:00Z","matching":{"assets":5},"tracks":[
+    {"trackId":100,"trackName":"VIA 1","ratio":0.5,
+     "poles":[{"id":"a-1","sourceEntityId":"1","name":"P-1","kp":17525.000,"state":"CHECKED","lastCheckedOn":"2026-03-01","dueOn":"2026-09-01","matches":true},
+              {"id":"a-2","sourceEntityId":"2","name":"P-2","kp":17575.000,"state":"IN_PROGRESS","matches":true},
+              {"id":"a-3","sourceEntityId":"3","name":"P-3","kp":18000.000,"state":"PENDING","matches":true}],
+     "equipment":[{"id":"e-1","sourceEntityId":"200","type":"DISCONNECTOR","name":"SEC-A","position":0,"poleId":"a-1","state":"CHECKED","matches":true},
+                  {"id":"e-2","type":"SECTION_INSULATOR","name":"AS-1","position":0.5,"state":"ALGO_NUEVO","matches":true},
+                  {"id":"e-3","type":"SECTION_INSULATOR","name":"AS-2","position":null,"state":"PENDING"}],
+     "defects":[{"id":"d-1","code":"DEF-1","severity":"CRITICAL","open":false,"days":3,"assetId":"a-1","assetName":"P-1","assetType":"PROFILE","position":0,"description":"Aislador roto"},
+                {"id":"d-2","code":"DEF-2","severity":"HIGH","open":true,"days":12,"assetId":"a-1","assetName":"P-1","assetType":"PROFILE","position":0},
+                {"id":"d-3","code":"DEF-3","severity":"LOW","open":true,"days":1,"assetId":"e-3","assetName":"AS-2","assetType":"SECTION_INSULATOR","position":null}]},
+    {"trackId":null,"trackName":null,"poles":[],"equipment":[{"id":"e-9","type":"DISCONNECTOR","name":"SEC-Z","position":null}],"defects":[]}]}"""
