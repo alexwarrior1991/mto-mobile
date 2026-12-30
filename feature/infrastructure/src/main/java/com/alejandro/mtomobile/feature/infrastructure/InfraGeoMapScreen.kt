@@ -538,13 +538,11 @@ private fun DrawScope.drawPoles(model: GeoMapModel, viewport: GeoViewport, selec
     val taken = visible.mapTo(ArrayList()) { pole ->
         Rect(Offset(viewport.screenX(pole.point.x), viewport.screenY(pole.point.y)), radius + border)
     }
-    // Tampoco bajo un seccionador o un aviso de mantenimiento, que van junto a su poste.
-    model.marks.mapTo(taken) { mark ->
-        Rect(Offset(viewport.screenX(mark.point.x) + mark.dx.dp.toPx(), viewport.screenY(mark.point.y) + mark.dy.dp.toPx()), MARK_PIN.toPx())
-    }
+    // Un seccionador va a la derecha de su poste: el código de ese poste se aparta para no quedar debajo.
+    val beside = model.marks.filter { it.dx > 0f }.groupBy({ it.point }, { it.dx }).mapValues { (_, shifts) -> shifts.max() }
     visible.take(MAX_LABELS).forEach { pole ->
         val layout = measurer.measure(pole.code, style, maxLines = 1)
-        val left = viewport.screenX(pole.point.x) + radius + 4.dp.toPx()
+        val left = viewport.screenX(pole.point.x) + radius + 4.dp.toPx() + (beside[pole.point]?.let { (it + MARK_SQUARE.value).dp.toPx() - radius } ?: 0f)
         val top = viewport.screenY(pole.point.y) - layout.size.height / 2f
         val box = Rect(left - 2.dp.toPx(), top, left + layout.size.width + 2.dp.toPx(), top + layout.size.height)
         if (taken.any { it.overlaps(box) }) return@forEach
