@@ -162,6 +162,9 @@ añade su `:feature:<módulo>`.
   (`reviewable`). El dispositivo lo enseña ya aprobado, o en borrador con su motivo; si la respuesta se perdió, el
   409 del reintento es «ya está hecho» solo si el parte quedó como se pidió (aprobado; o rechazado con ese mismo
   motivo). Descartar una revisión que el servicio no aceptó devuelve el parte a enviado y lo vuelve a traer.
+- **Lo puesto a mano se dice** (`CellState.MANUAL`): en la tira de una vía, una celda hecha que trae su `markingId`
+  se puso a mano en la web («Marcar avance»), sin parte; cuenta como hecha y lleva su punto, y los metros de un cantón
+  dicen cuántos son a mano (`manual`). Marcar a mano no se hace desde el móvil.
 - **El avance no se calcula aquí: se pinta lo que da el servicio** (`track_progress`, el resumen de cada vía, y
   `track_strip`, la tira de una vía, guardada como JSON con cuándo se trajo). La tira pesa: quien figura en algún
   equipo se lleva la de sus vías al sincronizar; quien lo ve todo trae el resumen de todas y la tira de la vía que
@@ -311,6 +314,18 @@ añade su `:feature:<módulo>`.
     producción de las webs (`STATE_COLORS`, el trazo; `MAP_STATE`). Lo que no casa, o un vano sin cantón, va en gris
     a trazos y el poste hueco, «Sin datos de obra»; mientras llega, gris; la vía que falla se queda en gris y lo dice
     su fila, sin aviso aparte. El porcentaje es el `ratio` del servicio.
+  - «Mantenimiento» existe solo con `maintenance-read`: pide `GET /api/maintenance/reports/map` de la selección (sin
+    fechas: el servicio pone este año) y lo guarda en `geo_map` con su propia clave. Es el port de
+    `geoMapMaintenance.js` de mto-frontend (`MaintenanceIndex`): cada poste se casa por el id de su perfil
+    (`sourceEntityId`) y va, con el vano que sale de él, del color de su revisión (los de las webs: revisado, en curso,
+    pendiente); los seccionadores y aisladores son cuadrados en su sitio (se ven con los postes) y los defectos de
+    cada sitio, un aviso siempre a la vista, del color del más grave de los abiertos, con cuántos son. Dónde va cada
+    cosa lo dice el servicio (`position`, sobre los postes de su vía): aquí solo se pasa a coordenadas, entre los dos
+    postes que la tienen en medio; lo que no tiene sitio no se pinta. La tarjeta de un poste dice su revisión, cuándo
+    le toca y sus defectos. Si no llega, lo dice cada vía en su fila; una vía de la que mantenimiento no dice nada se
+    queda «Sin datos de mantenimiento», que no es un fallo.
+  - «Cómo llegar», en la tarjeta de un poste, de un acceso o de una marca, abre su punto en la aplicación de mapas del
+    teléfono (`directionsUri`, un `geo:`); sin ninguna, se dice en la tarjeta.
   - El dibujo es un `Canvas` de Compose, **sin librería de mapas**: cada tramo con su borde blanco debajo; los
     postes, círculos, ocultos por debajo del zoom 14, más grandes desde el 17 y con su código desde el 18 donde no
     pise a otro; uno desactivado, más tenue; los accesos, rombos, con su interruptor; leyenda y escala métrica.

@@ -657,13 +657,16 @@ class ProductionLayerTest {
         assertEquals("P-10" to "P-12", profiles.first to profiles.last)
         assertEquals(listOf("Poste", "Macizo"), profiles.rows.map { it.activity.name })
         assertEquals(listOf(CellState.DONE, CellState.DRAFT, CellState.PENDING), profiles.rows[0].cells)
-        assertEquals(listOf(null, CellState.PENDING, null), profiles.rows[1].cells)
+        // Una hecha con su `markingId` se puso a mano, sin parte: cuenta como hecha, y se dice.
+        assertEquals(listOf(null, CellState.PENDING, CellState.MANUAL), profiles.rows[1].cells)
+        assertTrue(CellState.MANUAL.counts)
         // Un tipo sin ninguna actividad que le aplique no tiene filas.
         assertTrue(strip.groups.single { it.type == "CANTILEVER" }.rows.isEmpty())
         val run = strip.wireRuns.single()
         assertEquals("C-01", run.code)
         assertEquals(0, BigDecimal("100.5").compareTo(run.metres.single().done))
         assertEquals(0, BigDecimal("50").compareTo(run.metres.single().draft))
+        assertEquals(0, BigDecimal("40.5").compareTo(run.metres.single().manual))
 
         // Sin cobertura, pedirla otra vez no llega y se sigue viendo la guardada; con ella, llega la de ahora.
         gateway.down = true
@@ -1029,11 +1032,11 @@ class ProductionLayerTest {
                         "elements":[{"id":"el-1","type":"PROFILE","code":"P-10","kp":17000,"orderInTrack":1,"enabled":true,"cells":{"POLE":{"state":"DONE","reportId":"r-0","reportCode":"PR-000001"}}},
                                     {"id":"el-2","type":"PROFILE","code":"P-11","kp":17050.5,"orderInTrack":2,"enabled":true,
                                      "cells":{"POLE":{"state":"DRAFT","reportId":"r-1"},"FOUNDATION":{"state":"PENDING"}}},
-                                    {"id":"el-3","type":"PROFILE","code":"P-12","kp":17525,"orderInTrack":3,"enabled":true,"cells":{"POLE":{"state":"ALGO_NUEVO"}}},
+                                    {"id":"el-3","type":"PROFILE","code":"P-12","kp":17525,"orderInTrack":3,"enabled":true,"cells":{"POLE":{"state":"ALGO_NUEVO"},"FOUNDATION":{"state":"DONE","markingId":"mk-1"}}},
                                     {"id":"el-4","type":"PROFILE","code":"P-13","enabled":false,"cells":{"POLE":{"state":"DONE"}}},
                                     {"id":"c-1","type":"CANTILEVER","code":"M-1","enabled":true,"cells":{}}],
                         "wireRuns":[{"id":"wr-1","code":"C-01","startKp":17000,"endKp":17400,"lengthM":400.000,"enabled":true,"system":"FLEXIBLE",
-                                     "metres":{"WIRING":{"done":100.5,"draft":50}}}]}""",
+                                     "metres":{"WIRING":{"done":100.5,"draft":50,"manual":40.5}}}]}""",
                 )
                 "/api/stock/materials" -> page(
                     if (page == 0) {

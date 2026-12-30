@@ -83,7 +83,7 @@ internal fun TrackStripDto.toStrip(fetchedAt: Instant): TrackStrip {
             first = members.first().code,
             last = members.last().code,
             // Una fila por actividad de ese tipo que le aplique a alguno, en el orden de las actividades.
-            rows = activities.filter { it.scope == type }.map { activity -> StripRow(byCode.getValue(activity.code), members.map { m -> m.cells[activity.code]?.let { CellState.of(it.state) } }) }
+            rows = activities.filter { it.scope == type }.map { activity -> StripRow(byCode.getValue(activity.code), members.map { m -> m.cells[activity.code]?.let { CellState.of(it.state, it.markingId) } }) }
                 .filter { row -> row.cells.any { it != null } },
         )
     }
@@ -95,7 +95,7 @@ internal fun TrackStripDto.toStrip(fetchedAt: Instant): TrackStrip {
         wireRuns = wireRuns.filter { it.enabled }.map { run ->
             WireRunProgress(
                 run.code, run.startKp, run.endKp, run.lengthM,
-                wire.mapNotNull { activity -> run.metres[activity.code]?.let { WireRunMetres(activity.name.ifEmpty { activity.code }, it.done ?: BigDecimal.ZERO, it.draft ?: BigDecimal.ZERO) } },
+                wire.mapNotNull { activity -> run.metres[activity.code]?.let { WireRunMetres(activity.name.ifEmpty { activity.code }, it.done ?: BigDecimal.ZERO, it.draft ?: BigDecimal.ZERO, it.manual ?: BigDecimal.ZERO) } },
             )
         },
         fetchedAt = fetchedAt,

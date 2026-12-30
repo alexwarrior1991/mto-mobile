@@ -158,4 +158,7 @@
     <string name="production_rule_not_reviewable">This report is no longer waiting for review.</string>
     <string name="production_change_approve">approve the report</string>
     <string name="production_change_reject">reject the report</string>
+    <string name="production_cell_manual">By hand</string>
+    <string name="production_strip_row_manual">%1$d put by hand</string>
+    <string name="production_metres_manual">of which %1$s m put by hand</string>
 </resources>

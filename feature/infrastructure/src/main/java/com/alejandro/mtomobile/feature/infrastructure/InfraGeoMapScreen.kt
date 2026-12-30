@@ -1,5 +1,8 @@
 package com.alejandro.mtomobile.feature.infrastructure
 
+import android.content.ActivityNotFoundException
+import android.content.Intent
+import android.net.Uri
 import android.text.format.DateUtils
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -70,6 +73,7 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
@@ -168,6 +172,8 @@ internal fun GeoMapContent(
         LaunchedEffect(state.selection, model.bounds) { frame = Frame(frame.id + 1, model.bounds) }
         var selected by remember(state.selection) { mutableStateOf<Long?>(null) }
         val pole = selected?.let { id -> model.tracks.firstNotNullOfOrNull { track -> track.poles.firstOrNull { it.id == id } } }
+        var markId by remember(state.selection, model.colorBy) { mutableStateOf<String?>(null) }
+        val mark = markId?.let { id -> model.marks.firstOrNull { it.id == id } }
         var accessPoint by remember(state.selection) { mutableStateOf<Long?>(null) }
         val access = accessPoint?.takeIf { state.showAccessPoints }?.let { id -> model.accessPoints.firstOrNull { it.id == id } }
 
@@ -175,27 +181,32 @@ internal fun GeoMapContent(
         PoleSearch(model, key = state.selection) { found ->
             selected = found.id
             accessPoint = null
+            markId = null
             frame = Frame(frame.id + 1, null, found.point)
         }
 
         BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
+            val wide = maxWidth >= WIDE
             val map: @Composable (Modifier) -> Unit = { place ->
                 Box(place.clipToBounds()) {
                     GeoMapView(
                         model, state.showAccessPoints, tiles, frame, selected,
-                        onPole = { selected = it?.id; accessPoint = null },
-                        onAccessPoint = { accessPoint = it.id; selected = null },
+                        onPole = { selected = it?.id; accessPoint = null; markId = null },
+                        onAccessPoint = { accessPoint = it.id; selected = null; markId = null },
+                        onMark = { markId = it.id; selected = null; accessPoint = null },
                         onFit = { frame = Frame(frame.id + 1, model.bounds) },
                     )
                     when {
+                        mark != null -> MarkCard(mark, onClose = { markId = null }, modifier = Modifier.align(Alignment.BottomCenter))
                         pole != null -> PoleCard(pole, model.colorBy, onOpen = { onOpen(InfraKind.PROFILES, pole.id) }, onClose = { selected = null }, modifier = Modifier.align(Alignment.BottomCenter))
                         access != null -> AccessPointCard(access, onOpen = { onOpen(InfraKind.ACCESS_POINTS, access.id) }, onClose = { accessPoint = null }, modifier = Modifier.align(Alignment.BottomCenter))
-                        else -> Legend(model.colorBy, state.showAccessPoints && model.accessPoints.isNotEmpty(), Modifier.align(Alignment.BottomStart))
+                        // La de mantenimiento es larga: en un teléfono empieza plegada, para no tapar el mapa.
+                        else -> Legend(model.colorBy, state.showAccessPoints && model.accessPoints.isNotEmpty(), startOpen = wide || model.colorBy != GeoColorBy.MAINTENANCE, Modifier.align(Alignment.BottomStart))
                     }
                 }
             }
             val list: @Composable (Modifier) -> Unit = { place -> TrackList(model, onFrame = { frame = Frame(frame.id + 1, it) }, modifier = place) }
-            if (maxWidth >= WIDE) {
+            if (wide) {
                 // En una tableta, la lista al lado del mapa.
                 Row(Modifier.fillMaxSize()) {
                     map(Modifier.weight(1f).fillMaxHeight())
@@ -225,9 +236,14 @@ private fun Controls(state: GeoMapUiState, onPackage: (Long?) -> Unit, onTracks:
         OutlinedButton(onClick = { choosingTracks = true }) {
             Text(if (chosen == 0) stringResource(R.string.infra_map_tracks_all) else pluralStringResource(R.plurals.infra_map_tracks_chosen, chosen, chosen))
         }
-        if (state.progressAllowed) {
+        if (state.progressAllowed || state.maintenanceAllowed) {
             FilterChip(state.colorBy == GeoColorBy.TRACK, onClick = { onColorBy(GeoColorBy.TRACK) }, label = { Text(stringResource(R.string.infra_map_by_track)) })
-            FilterChip(state.colorBy == GeoColorBy.PROGRESS, onClick = { onColorBy(GeoColorBy.PROGRESS) }, label = { Text(stringResource(R.string.infra_map_by_progress)) })
+            if (state.progressAllowed) {
+                FilterChip(state.colorBy == GeoColorBy.PROGRESS, onClick = { onColorBy(GeoColorBy.PROGRESS) }, label = { Text(stringResource(R.string.infra_map_by_progress)) })
+            }
+            if (state.maintenanceAllowed) {
+                FilterChip(state.colorBy == GeoColorBy.MAINTENANCE, onClick = { onColorBy(GeoColorBy.MAINTENANCE) }, label = { Text(stringResource(R.string.infra_map_by_maintenance)) })
+            }
         }
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             val label = stringResource(R.string.infra_map_access_points)
@@ -365,6 +381,7 @@ private fun GeoMapView(
     selected: Long?,
     onPole: (GeoPole?) -> Unit,
     onAccessPoint: (GeoAccessPoint) -> Unit,
+    onMark: (GeoMark) -> Unit,
     onFit: () -> Unit,
 ) {
     val density = LocalDensity.current
@@ -419,6 +436,8 @@ private fun GeoMapView(
                         onDoubleTap = { at -> camera = current.zoomed(current.camera.zoom + 1.0, at.x, at.y) },
                         onTap = { at ->
                             val reach = TAP_REACH.toPx()
+                            // Lo de mantenimiento va encima de los postes: se toca antes.
+                            markAt(currentModel, current, at.x, at.y, reach, density.density)?.let { onMark(it); return@detectTapGestures }
                             val pole = poleAt(currentModel, current, at.x, at.y, reach)
                             val access = if (pole == null && accessShown) accessPointAt(currentModel, current, at.x, at.y, reach) else null
                             if (access != null) onAccessPoint(access) else onPole(pole)
@@ -430,6 +449,7 @@ private fun GeoMapView(
             drawCatenary(model, viewport)
             if (showAccessPoints) drawAccessPoints(model, viewport)
             drawPoles(model, viewport, selected, measurer)
+            drawMarks(model, viewport, measurer)
         }
 
         Surface(Modifier.align(Alignment.TopEnd).padding(8.dp), shape = RoundedCornerShape(10.dp), shadowElevation = 3.dp) {
@@ -518,15 +538,47 @@ private fun DrawScope.drawPoles(model: GeoMapModel, viewport: GeoViewport, selec
     val taken = visible.mapTo(ArrayList()) { pole ->
         Rect(Offset(viewport.screenX(pole.point.x), viewport.screenY(pole.point.y)), radius + border)
     }
+    // Un seccionador va a la derecha de su poste: el código de ese poste se aparta para no quedar debajo.
+    val beside = model.marks.filter { it.dx > 0f }.groupBy({ it.point }, { it.dx }).mapValues { (_, shifts) -> shifts.max() }
     visible.take(MAX_LABELS).forEach { pole ->
         val layout = measurer.measure(pole.code, style, maxLines = 1)
-        val left = viewport.screenX(pole.point.x) + radius + 4.dp.toPx()
+        val left = viewport.screenX(pole.point.x) + radius + 4.dp.toPx() + (beside[pole.point]?.let { (it + MARK_SQUARE.value).dp.toPx() - radius } ?: 0f)
         val top = viewport.screenY(pole.point.y) - layout.size.height / 2f
         val box = Rect(left - 2.dp.toPx(), top, left + layout.size.width + 2.dp.toPx(), top + layout.size.height)
         if (taken.any { it.overlaps(box) }) return@forEach
         taken += box
         drawRoundRect(Color.White.copy(alpha = 0.85f), box.topLeft, box.size, androidx.compose.ui.geometry.CornerRadius(3.dp.toPx()))
         drawText(layout, topLeft = Offset(left, top))
+    }
+}
+
+/**
+ * Lo de mantenimiento: los seccionadores y los aisladores, cuadrados del color de su revisión que se ven con los postes;
+ * y los defectos de cada sitio, un aviso siempre a la vista, del color del más grave, con cuántos son (o «!» si es uno
+ * abierto y «✓» si está resuelto, que va hueco).
+ */
+private fun DrawScope.drawMarks(model: GeoMapModel, viewport: GeoViewport, measurer: TextMeasurer) {
+    val square = MARK_SQUARE.toPx()
+    val pin = MARK_PIN.toPx()
+    val border = POLE_BORDER.toPx()
+    val close = viewport.camera.zoom >= GeoZoom.POLES
+    model.marks.forEach { mark ->
+        if (mark.kind == GeoMarkKind.EQUIPMENT && !close) return@forEach
+        if (!viewport.contains(mark.point, pin * 3)) return@forEach
+        val at = Offset(viewport.screenX(mark.point.x) + mark.dx.dp.toPx(), viewport.screenY(mark.point.y) + mark.dy.dp.toPx())
+        val color = Color(mark.color)
+        if (mark.kind == GeoMarkKind.EQUIPMENT) {
+            drawRect(color, Offset(at.x - square, at.y - square), Size(square * 2, square * 2))
+            drawRect(Color.White, Offset(at.x - square, at.y - square), Size(square * 2, square * 2), style = Stroke(border))
+            return@forEach
+        }
+        drawCircle(Color.White, pin + border, at)
+        if (mark.hollow) drawCircle(color, pin, at, style = Stroke(2.dp.toPx())) else drawCircle(color, pin, at)
+        val text = if (mark.defects.size > 1) mark.defects.size.toString() else if (mark.hollow) "✓" else "!"
+        // El ámbar no admite letra blanca.
+        val ink = if (mark.hollow) color else if (mark.color == GeoColors.SEVERITIES["MEDIUM"]) Color(0xFF2F2300) else Color.White
+        val layout = measurer.measure(text, TextStyle(color = ink, fontSize = 10.sp, fontWeight = FontWeight.Bold), maxLines = 1)
+        drawText(layout, topLeft = Offset(at.x - layout.size.width / 2f, at.y - layout.size.height / 2f))
     }
 }
 
@@ -563,10 +615,24 @@ private fun ScaleBar(viewport: GeoViewport) {
 }
 
 @Composable
-private fun Legend(colorBy: GeoColorBy, withAccessPoints: Boolean, modifier: Modifier = Modifier) {
+private fun Legend(colorBy: GeoColorBy, withAccessPoints: Boolean, startOpen: Boolean, modifier: Modifier = Modifier) {
+    var open by remember(colorBy, startOpen) { mutableStateOf(startOpen) }
+    val toggle = stringResource(if (open) R.string.infra_map_legend_hide else R.string.infra_map_legend_show)
     Surface(modifier.padding(8.dp), shape = RoundedCornerShape(10.dp), shadowElevation = 3.dp, color = Color.White.copy(alpha = 0.94f)) {
-        Column(Modifier.padding(horizontal = 10.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-            if (colorBy == GeoColorBy.PROGRESS) {
+        if (!open) {
+            Text(stringResource(R.string.infra_map_legend), Modifier.clickable(onClickLabel = toggle) { open = true }.padding(horizontal = 12.dp, vertical = 8.dp), style = MaterialTheme.typography.labelMedium, color = MAP_INK)
+            return@Surface
+        }
+        Column(Modifier.clickable(onClickLabel = toggle) { open = false }.padding(horizontal = 10.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            if (colorBy == GeoColorBy.MAINTENANCE) {
+                LegendLine(listOf(GeoColors.CHECKED), false, stringResource(R.string.infra_map_check_done))
+                LegendLine(listOf(GeoColors.CHECKING), false, stringResource(R.string.infra_map_state_in_progress))
+                LegendLine(listOf(GeoColors.UNCHECKED), false, stringResource(R.string.infra_map_state_pending))
+                LegendLine(listOf(GeoColors.NONE_BORDER), true, stringResource(R.string.infra_map_check_none))
+                LegendMark(stringResource(R.string.infra_map_legend_equipment)) { drawRect(Color(GeoColors.UNKNOWN), Offset(center.x - 4.dp.toPx(), center.y - 4.dp.toPx()), Size(8.dp.toPx(), 8.dp.toPx())) }
+                LegendMark(stringResource(R.string.infra_map_legend_defect_open)) { drawCircle(Color(GeoColors.severity("HIGH")), 5.dp.toPx()) }
+                LegendMark(stringResource(R.string.infra_map_legend_defect_resolved)) { drawCircle(Color(GeoColors.UNKNOWN), 4.5.dp.toPx(), style = Stroke(1.5.dp.toPx())) }
+            } else if (colorBy == GeoColorBy.PROGRESS) {
                 LegendLine(listOf(GeoColors.DONE), false, stringResource(R.string.infra_map_state_done))
                 LegendLine(listOf(GeoColors.IN_PROGRESS), false, stringResource(R.string.infra_map_state_in_progress))
                 LegendLine(listOf(GeoColors.PENDING), false, stringResource(R.string.infra_map_state_pending))
@@ -610,13 +676,17 @@ private fun LegendMark(label: String, draw: DrawScope.() -> Unit) {
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun PoleCard(pole: GeoPole, colorBy: GeoColorBy, onOpen: () -> Unit, onClose: () -> Unit, modifier: Modifier = Modifier) {
-    DetailCard(stringResource(R.string.infra_map_pole, pole.code), stringResource(R.string.infra_map_open_sheet), onOpen, onClose, modifier) {
+    DetailCard(stringResource(R.string.infra_map_pole, pole.code), stringResource(R.string.infra_map_open_sheet), onOpen, onClose, modifier, directions = pole.point to pole.code) {
         Datum(stringResource(R.string.infra_map_field_kp), formatKp(pole.kp).ifEmpty { null })
         Datum(stringResource(R.string.infra_map_field_track), pole.trackName)
         Datum(stringResource(R.string.infra_map_field_package), pole.packageName ?: pole.packageId?.let { "#$it" })
         Datum(stringResource(R.string.infra_map_field_pole_type), pole.poleType)
         Datum(stringResource(R.string.infra_map_field_coordinates), coordinatesText(pole.point))
-        if (colorBy == GeoColorBy.PROGRESS) Datum(stringResource(R.string.infra_map_field_state), pole.state?.let { stateText(it) })
+        if (colorBy == GeoColorBy.PROGRESS) Datum(stringResource(R.string.infra_map_field_state), pole.state?.let { stateText(it, colorBy) })
+        if (colorBy == GeoColorBy.MAINTENANCE) {
+            Datum(stringResource(R.string.infra_map_field_check), pole.state?.let { stateText(it, colorBy) })
+            pole.care?.let { Care(it) }
+        }
         if (!pole.enabled) Datum(stringResource(R.string.infra_map_field_status), stringResource(R.string.infra_map_disabled))
     }
 }
@@ -624,7 +694,7 @@ private fun PoleCard(pole: GeoPole, colorBy: GeoColorBy, onOpen: () -> Unit, onC
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun AccessPointCard(point: GeoAccessPoint, onOpen: () -> Unit, onClose: () -> Unit, modifier: Modifier = Modifier) {
-    DetailCard(stringResource(R.string.infra_map_access_point, point.name), stringResource(R.string.infra_map_open_access_point), onOpen, onClose, modifier) {
+    DetailCard(stringResource(R.string.infra_map_access_point, point.name), stringResource(R.string.infra_map_open_access_point), onOpen, onClose, modifier, directions = point.point to point.name) {
         Datum(stringResource(R.string.infra_map_field_kind), point.kind)
         Datum(stringResource(R.string.infra_map_field_track), point.trackName)
         Datum(stringResource(R.string.infra_map_field_kp), formatKp(point.kp).ifEmpty { null })
@@ -633,9 +703,67 @@ private fun AccessPointCard(point: GeoAccessPoint, onOpen: () -> Unit, onClose: 
     }
 }
 
+/** Lo que mantenimiento dice de algo: cuándo se revisó, cuándo le toca y cuántos defectos tiene. */
+@Composable
+private fun Care(care: GeoCare) {
+    Datum(stringResource(R.string.infra_map_field_last_checked), dayText(care.lastCheckedOn) ?: stringResource(R.string.infra_map_never))
+    care.dueOn?.let { Datum(stringResource(R.string.infra_map_field_due), dayText(it) ?: it) }
+    Datum(stringResource(R.string.infra_map_field_open_defects), if (care.openDefects == 0) stringResource(R.string.infra_map_none) else care.openDefects.toString())
+    if (care.resolvedDefects > 0) Datum(stringResource(R.string.infra_map_field_resolved_defects), care.resolvedDefects.toString())
+}
+
+/** Un equipo o los defectos de un sitio: lo que dice mantenimiento, tal cual. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun DetailCard(title: String, openLabel: String, onOpen: () -> Unit, onClose: () -> Unit, modifier: Modifier, data: @Composable () -> Unit) {
+private fun MarkCard(mark: GeoMark, onClose: () -> Unit, modifier: Modifier = Modifier) {
+    val kind = when (mark.assetType) {
+        "PROFILE" -> stringResource(R.string.infra_map_asset_profile)
+        "DISCONNECTOR" -> stringResource(R.string.infra_map_asset_disconnector)
+        "SECTION_INSULATOR" -> stringResource(R.string.infra_map_asset_insulator)
+        "TRACK_SECTION" -> stringResource(R.string.infra_map_asset_section)
+        else -> mark.assetType.orEmpty()
+    }
+    DetailCard(listOf(kind, mark.assetName).filter { it.isNotBlank() }.joinToString(" "), null, {}, onClose, modifier, directions = mark.point to mark.assetName) {
+        if (mark.kind == GeoMarkKind.EQUIPMENT) {
+            Datum(stringResource(R.string.infra_map_field_check), mark.state?.let { stateText(it, GeoColorBy.MAINTENANCE) })
+            mark.care?.let { Care(it) }
+        }
+        // Cada defecto: «DEF-000012 · Alta · Abierto · 12 días», y lo que dice.
+        mark.defects.take(MAX_DEFECTS).forEach { defect ->
+            val severity = when (defect.severity) {
+                "CRITICAL" -> stringResource(R.string.infra_map_severity_critical)
+                "HIGH" -> stringResource(R.string.infra_map_severity_high)
+                "MEDIUM" -> stringResource(R.string.infra_map_severity_medium)
+                "LOW" -> stringResource(R.string.infra_map_severity_low)
+                else -> defect.severity.orEmpty()
+            }
+            val summary = listOfNotNull(
+                severity.takeIf { it.isNotBlank() },
+                stringResource(if (defect.open) R.string.infra_map_defect_open else R.string.infra_map_defect_resolved),
+                defect.days?.let { pluralStringResource(R.plurals.infra_map_days, it.toInt(), it.toInt()) },
+            ).joinToString(" · ")
+            Column(Modifier.fillMaxWidth()) {
+                Text(defect.code, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(summary, style = MaterialTheme.typography.bodyMedium)
+                defect.description?.takeIf { it.isNotBlank() }?.let { Text(it, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis) }
+            }
+        }
+        if (mark.defects.size > MAX_DEFECTS) Datum(stringResource(R.string.infra_map_more_defects), (mark.defects.size - MAX_DEFECTS).toString())
+    }
+}
+
+/**
+ * La tarjeta de lo tocado. [openLabel] nulo: no tiene ficha en el dispositivo. [directions]: su punto y su nombre, para
+ * «Cómo llegar», que lo abre en la aplicación de mapas del teléfono.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun DetailCard(
+    title: String, openLabel: String?, onOpen: () -> Unit, onClose: () -> Unit, modifier: Modifier,
+    directions: Pair<GeoPoint, String>? = null, data: @Composable () -> Unit,
+) {
+    val context = LocalContext.current
+    var noMaps by remember(title) { mutableStateOf(false) }
     Surface(modifier.padding(8.dp).widthIn(max = 520.dp).fillMaxWidth(), shape = RoundedCornerShape(14.dp), shadowElevation = 6.dp) {
         Column(Modifier.padding(start = 14.dp, end = 6.dp, top = 6.dp, bottom = 8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -644,7 +772,22 @@ private fun DetailCard(title: String, openLabel: String, onOpen: () -> Unit, onC
             }
             FlowRow(horizontalArrangement = Arrangement.spacedBy(18.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) { data() }
             Spacer(Modifier.height(6.dp))
-            Button(onClick = onOpen) { Text(openLabel) }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (openLabel != null) Button(onClick = onOpen) { Text(openLabel) }
+                if (directions != null) {
+                    OutlinedButton(onClick = {
+                        val uri = Uri.parse(directionsUri(directions.first, Uri.encode(directions.second)))
+                        // Sin aplicación de mapas no hay a dónde ir: se dice, no se calla.
+                        noMaps = try {
+                            context.startActivity(Intent(Intent.ACTION_VIEW, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                            false
+                        } catch (_: ActivityNotFoundException) {
+                            true
+                        }
+                    }) { Text(stringResource(R.string.infra_map_directions)) }
+                }
+            }
+            if (noMaps) Text(stringResource(R.string.infra_map_no_maps_app), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
         }
     }
 }
@@ -661,12 +804,12 @@ private fun Datum(label: String, value: String?) {
 internal fun coordinatesText(point: GeoPoint): String = String.format(Locale.ROOT, "%.6f, %.6f", point.lat, point.lng)
 
 @Composable
-private fun stateText(state: GeoWorkState): String = stringResource(
+private fun stateText(state: GeoWorkState, colorBy: GeoColorBy): String = stringResource(
     when (state) {
-        GeoWorkState.DONE -> R.string.infra_map_state_done
+        GeoWorkState.DONE -> if (colorBy == GeoColorBy.MAINTENANCE) R.string.infra_map_check_done else R.string.infra_map_state_done
         GeoWorkState.IN_PROGRESS -> R.string.infra_map_state_in_progress
         GeoWorkState.PENDING -> R.string.infra_map_state_pending
-        GeoWorkState.NONE -> R.string.infra_map_state_none
+        GeoWorkState.NONE -> if (colorBy == GeoColorBy.MAINTENANCE) R.string.infra_map_check_none else R.string.infra_map_state_none
         GeoWorkState.LOADING -> R.string.infra_map_state_loading
     },
 )
@@ -704,9 +847,9 @@ private fun TrackList(model: GeoMapModel, onFrame: (GeoBounds) -> Unit, modifier
                     when (track.progressStatus) {
                         null -> Unit
                         GeoProgressStatus.LOADING -> Text(stringResource(R.string.infra_map_state_loading), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        GeoProgressStatus.ERROR -> Text(stringResource(R.string.infra_map_progress_failed), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                        GeoProgressStatus.ERROR -> Text(stringResource(if (model.colorBy == GeoColorBy.MAINTENANCE) R.string.infra_map_maintenance_failed else R.string.infra_map_progress_failed), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
                         GeoProgressStatus.READY -> Text(
-                            track.ratio?.takeIf { it.isFinite() }?.let { stringResource(R.string.infra_map_progress_ratio, (it * 100).roundToInt()) } ?: stringResource(R.string.infra_map_state_none),
+                            track.ratio?.takeIf { it.isFinite() }?.let { stringResource(R.string.infra_map_progress_ratio, (it * 100).roundToInt()) } ?: stringResource(if (model.colorBy == GeoColorBy.MAINTENANCE) R.string.infra_map_check_none else R.string.infra_map_state_none),
                             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
@@ -729,6 +872,9 @@ private val SMALL_POLE = 3.5.dp
 private val LARGE_POLE = 5.5.dp
 private val POLE_BORDER = 1.5.dp
 private val ACCESS_POINT_HALF = 7.dp
+private val MARK_SQUARE = 4.5.dp
+private val MARK_PIN = 8.5.dp
+private const val MAX_DEFECTS = 3
 private val SCALE_WIDTH = 110.dp
 private const val KEPT_TILES = 120
 private const val MAX_LABELS = 400

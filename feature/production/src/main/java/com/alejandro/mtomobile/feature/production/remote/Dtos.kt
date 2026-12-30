@@ -247,7 +247,8 @@ data class StripActivityDto(
 )
 
 @Serializable
-data class StripCellDto(val state: String = "", val reportId: String? = null, val reportCode: String? = null)
+/** `markingId`: la celda se puso a mano (`POST /progress/markings`), sin parte. */
+data class StripCellDto(val state: String = "", val reportId: String? = null, val reportCode: String? = null, val markingId: String? = null)
 
 @Serializable
 data class StripElementDto(
@@ -260,7 +261,8 @@ data class StripElementDto(
 )
 
 @Serializable
-data class StripMetresDto(val done: Decimal? = null, val draft: Decimal? = null)
+/** `manual`: de lo que cuenta (`done`), cuánto se puso a mano. */
+data class StripMetresDto(val done: Decimal? = null, val draft: Decimal? = null, val manual: Decimal? = null)
 
 @Serializable
 data class StripWireRunDto(

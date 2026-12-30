@@ -160,4 +160,7 @@
     <string name="production_rule_not_reviewable">Este parte ya no espera revisión.</string>
     <string name="production_change_approve">aprobar el parte</string>
     <string name="production_change_reject">rechazar el parte</string>
+    <string name="production_cell_manual">A mano</string>
+    <string name="production_strip_row_manual">%1$d puestos a mano</string>
+    <string name="production_metres_manual">de ellos, %1$s m puestos a mano</string>
 </resources>

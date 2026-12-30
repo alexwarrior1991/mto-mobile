@@ -43,7 +43,9 @@ del dispositivo.
 - **El mapa** («Mapa», arriba): los postes que tienen coordenadas, unidos vía a vía, de un paquete, de unas vías o
   de toda la obra, como en las dos webs. Por vía (un color cada una) o, con `production-read`, por avance (hecho,
   en curso, pendiente o sin datos de obra). Se arrastra, se pellizca y con doble toque se acerca; tocar un poste
-  dice sus datos y abre su ficha, «Buscar un poste» lleva el mapa al que se elija, y tocar una vía de la lista la
+  dice sus datos, abre su ficha y ofrece «Cómo llegar» (su punto en la aplicación de mapas del teléfono). Con
+  `maintenance-read`, «Mantenimiento» pinta cómo va la revisión de cada poste, sus seccionadores y aisladores y los
+  defectos de cada sitio. «Buscar un poste» lleva el mapa al que se elija, y tocar una vía de la lista la
   encuadra. El último mapa leído de cada selección
   se ve sin cobertura. El fondo cartográfico es opcional (ver «Configuración»); sin él, fondo liso.
 - En una tableta las listas ganan columnas, la sección de un perfil se queda al lado de sus datos y el mapa, al
