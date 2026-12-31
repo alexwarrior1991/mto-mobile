@@ -5,6 +5,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
@@ -191,6 +192,9 @@ class InfrastructureScreensTest {
         compose.onNodeWithText("3 of 120 poles").assertIsDisplayed()
         compose.onNodeWithText("No coordinates").assertIsDisplayed()
         compose.onNodeWithText("Catenary").assertIsDisplayed()
+        // Sin teselas del entorno no hay fondo que guardar; «Mi posición» está siempre.
+        compose.onAllNodesWithText("Save background").assertCountEquals(0)
+        compose.onNodeWithText("My position").assertIsDisplayed()
         // Sin `production-read` no se ofrece colorear por avance.
         compose.onAllNodesWithText("Progress").assertCountEquals(0)
 
@@ -282,6 +286,47 @@ class InfrastructureScreensTest {
         compose.onNodeWithText("Directions").assertIsDisplayed()
     }
 
+    @Test
+    fun theMapShowsWhereThePhoneIsSavesItsBackgroundAndOffersThePackageASheetNeeds() {
+        var located = 0
+        val saved = ArrayList<List<GeoTile>>()
+        val downloaded = ArrayList<Long>()
+        // El teléfono está junto a P-2; el paquete de la vía 3 (EP2) no está en el dispositivo y se está guardando el fondo.
+        val state = mapState().copy(locating = true, position = GeoPoint(41.1611, -8.6284), downloads = mapOf(1L to PackageDownload(syncedAt = 1)), tileSave = GeoTileSave(120, 480))
+        val tiles = GeoTiles("(c) Tiles", cached = { null }, load = { null })
+        show("map-device-phone") { GeoMapContent(state, tiles, onOpen = open, onLocate = { located++ }, onDownload = { downloaded += it }, onSaveArea = { saved += it }) }
+
+        // La atribución de las teselas, siempre a la vista; y por dónde va el guardado, sin poder pedir otro a la vez.
+        compose.onNodeWithText("(c) Tiles").assertIsDisplayed()
+        compose.onNodeWithText("Saving 120 of 480").assertIsDisplayed()
+        compose.onNodeWithText("Save background").assertIsNotEnabled()
+        compose.onNodeWithText("My position").performClick()
+        assertEquals(1, located)
+
+        // La ficha de un poste lee del dispositivo: sin su paquete se ofrece descargarlo ahí mismo, no una ficha vacía.
+        compose.onNodeWithText("Find a pole").performTextInput("p-8")
+        compose.onNodeWithText("17+875 · VIA 3").performClick()
+        compose.waitForIdle()
+        System.getenv("MTO_SCREENSHOTS")?.let { capture(it, "map-needs-package-phone") }
+        compose.onNodeWithText("The profile sheet needs EP2 on this device.").assertIsDisplayed()
+        compose.onAllNodesWithText("Profile sheet").assertCountEquals(0)
+        compose.onNodeWithText("Download EP2").performClick()
+        assertEquals(listOf(2L), downloaded)
+        assertTrue(opened.isEmpty())
+    }
+
+    @Test
+    fun theBackgroundOfWhatIsSeenIsAskedToBeSavedAndADeniedPermissionIsSaid() {
+        val saved = ArrayList<List<GeoTile>>()
+        val tiles = GeoTiles("(c) Tiles", cached = { null }, load = { null })
+        show("map-denied-phone") { GeoMapContent(mapState().copy(locationDenied = true, tileSave = GeoTileSave(480, 480, 300)), tiles, onSaveArea = { saved += it }) }
+        compose.onNodeWithText("Without the location permission the map cannot show where you are.").assertIsDisplayed()
+        // Lo que no se pudo guardar entero se dice; y se puede volver a pedir, con las teselas de lo que se ve.
+        compose.onNodeWithText("Only 300 of 480 tiles could be saved").assertIsDisplayed()
+        compose.onNodeWithText("Save background").performClick()
+        assertTrue(saved.single().isNotEmpty())
+    }
+
     private fun capture(folder: String, name: String) {
         val bitmap = compose.onRoot().captureToImage().asAndroidBitmap()
         File(folder).mkdirs()
@@ -317,6 +362,8 @@ class InfrastructureScreensTest {
         return GeoMapUiState(
             loading = false, allowed = true, progressAllowed = colorBy != GeoColorBy.TRACK, maintenanceAllowed = colorBy != GeoColorBy.TRACK,
             packages = listOf(summary(InfraKind.PACKAGES, 1, "EP1")), trackOptions = listOf(summary(InfraKind.TRACKS, 100, "VIA 1", packageId = 1)),
+            // Los dos paquetes del ejemplo, en el dispositivo: la ficha de sus postes se puede abrir.
+            downloads = mapOf(1L to PackageDownload(syncedAt = 1), 2L to PackageDownload(syncedAt = 1)),
             colorBy = colorBy, fetchedAt = System.currentTimeMillis() - 3_600_000, model = buildGeoMap(response, colorBy, progress, GeoMaintenance(GeoProgressStatus.READY, maintenance)),
         )
     }

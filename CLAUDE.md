@@ -326,6 +326,18 @@ añade su `:feature:<módulo>`.
     queda «Sin datos de mantenimiento», que no es un fallo.
   - «Cómo llegar», en la tarjeta de un poste, de un acceso o de una marca, abre su punto en la aplicación de mapas del
     teléfono (`directionsUri`, un `geo:`); sin ninguna, se dice en la tarjeta.
+  - **«Mi posición» es del teléfono y no sale de él** (`GeoLocator`, el `LocationManager` del sistema, sin servicios
+    de terceros): el permiso de ubicación se pide al tocar el botón, nunca al entrar; la posición solo se pregunta
+    mientras se ha pedido y alguien mira la pantalla (va en el `StateFlow` de la pantalla, con `WhileSubscribed`), y no
+    se guarda ni se manda a ningún servicio. Sin permiso, se dice en el mapa.
+  - **La ficha de un poste necesita su paquete en el dispositivo**: si no está descargado, la tarjeta del poste no
+    ofrece «Ficha» sino descargar el paquete ahí mismo (la descarga de siempre, con su avance), y nunca abre una ficha
+    vacía.
+  - **«Guardar fondo» baja las teselas de lo que se ve** (`tilesToSave`: el zoom de la cámara y los tres siguientes,
+    600 como mucho, de dos en dos) a ficheros del dispositivo (`filesDir/map-tiles`), que la caché no desaloja y que
+    `GeoTileLoader` mira antes que la red: esa zona se ve sin cobertura. Es una descarga acotada a propósito (un
+    servidor de teselas no es para bajarse una región); lo guardado de más se va por lo más viejo. Solo existe con
+    teselas del entorno.
   - El dibujo es un `Canvas` de Compose, **sin librería de mapas**: cada tramo con su borde blanco debajo; los
     postes, círculos, ocultos por debajo del zoom 14, más grandes desde el 17 y con su código desde el 18 donde no
     pise a otro; uno desactivado, más tenue; los accesos, rombos, con su interruptor; leyenda y escala métrica.

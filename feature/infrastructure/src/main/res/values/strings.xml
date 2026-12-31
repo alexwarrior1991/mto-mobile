@@ -241,4 +241,12 @@
     <string name="infra_map_legend">Legend</string>
     <string name="infra_map_legend_show">Show the legend</string>
     <string name="infra_map_legend_hide">Hide the legend</string>
+    <string name="infra_map_my_position">My position</string>
+    <string name="infra_map_position_searching">Finding your position…</string>
+    <string name="infra_map_position_denied">Without the location permission the map cannot show where you are.</string>
+    <string name="infra_map_save_area">Save background</string>
+    <string name="infra_map_save_progress">Saving %1$d of %2$d</string>
+    <string name="infra_map_save_done">Background saved: %1$d tiles</string>
+    <string name="infra_map_save_partial">Only %1$d of %2$d tiles could be saved</string>
+    <string name="infra_map_sheet_needs_package">The profile sheet needs %1$s on this device.</string>
 </resources>

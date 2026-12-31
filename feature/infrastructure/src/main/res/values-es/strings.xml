@@ -241,4 +241,12 @@
     <string name="infra_map_legend">Leyenda</string>
     <string name="infra_map_legend_show">Enseñar la leyenda</string>
     <string name="infra_map_legend_hide">Plegar la leyenda</string>
+    <string name="infra_map_my_position">Mi posición</string>
+    <string name="infra_map_position_searching">Buscando tu posición…</string>
+    <string name="infra_map_position_denied">Sin el permiso de ubicación el mapa no puede enseñar dónde estás.</string>
+    <string name="infra_map_save_area">Guardar fondo</string>
+    <string name="infra_map_save_progress">Guardando %1$d de %2$d</string>
+    <string name="infra_map_save_done">Fondo guardado: %1$d teselas</string>
+    <string name="infra_map_save_partial">Solo se han podido guardar %1$d de %2$d teselas</string>
+    <string name="infra_map_sheet_needs_package">La ficha necesita %1$s en este dispositivo.</string>
 </resources>

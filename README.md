@@ -45,7 +45,10 @@ del dispositivo.
   en curso, pendiente o sin datos de obra). Se arrastra, se pellizca y con doble toque se acerca; tocar un poste
   dice sus datos, abre su ficha y ofrece «Cómo llegar» (su punto en la aplicación de mapas del teléfono). Con
   `maintenance-read`, «Mantenimiento» pinta cómo va la revisión de cada poste, sus seccionadores y aisladores y los
-  defectos de cada sitio. «Buscar un poste» lleva el mapa al que se elija, y tocar una vía de la lista la
+  defectos de cada sitio. «Mi posición» enseña dónde está el teléfono (pide el permiso de
+  ubicación al tocarlo; la posición no sale del dispositivo), y con fondo cartográfico, «Guardar fondo» baja el de lo
+  que se ve para verlo sin cobertura. Si el paquete de un poste no está descargado, su tarjeta ofrece descargarlo en
+  vez de la ficha. «Buscar un poste» lleva el mapa al que se elija, y tocar una vía de la lista la
   encuadra. El último mapa leído de cada selección
   se ve sin cobertura. El fondo cartográfico es opcional (ver «Configuración»); sin él, fondo liso.
 - En una tableta las listas ganan columnas, la sección de un perfil se queda al lado de sus datos y el mapa, al
@@ -312,7 +315,8 @@ Si el fondo sale liso:
   rechaza. La aplicación se identifica ante él como `mto-mobile` (su `User-Agent`); el token de la API no se le manda
   nunca.
 
-Lo ya visto queda en la caché del dispositivo, así que esa zona se ve después sin cobertura. El servidor público de
+Lo ya visto queda en la caché del dispositivo, y «Guardar fondo» baja a propósito el de lo que se ve (ese zoom y los
+tres siguientes, 600 teselas como mucho por vez), así que esa zona se ve después sin cobertura. El servidor público de
 OpenStreetMap es para pruebas y uso ligero: para la obra, un proveedor propio o contratado, que se cambia con la misma
 propiedad.
 

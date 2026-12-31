@@ -743,6 +743,25 @@ data class GeoTile(val z: Int, val x: Int, val y: Int) {
     fun url(template: String): String = template.replace("{z}", z.toString()).replace("{x}", x.toString()).replace("{y}", y.toString())
 }
 
+/**
+ * Las teselas de lo que se ve, para guardarlas: las del zoom de la cámara y las de los [extraZooms] siguientes, que es
+ * lo que se verá al acercarse. Zoom a zoom, y se para antes del que haría pasar de [limit]: una descarga acotada, que
+ * un servidor de teselas no es para bajarse una región entera.
+ */
+fun tilesToSave(viewport: GeoViewport, extraZooms: Int = 3, limit: Int = 600): List<GeoTile> {
+    val base = floor(viewport.camera.zoom).toInt().coerceIn(0, GeoZoom.MAX_NATIVE)
+    val tiles = ArrayList<GeoTile>()
+    for (z in base..min(base + extraZooms, GeoZoom.MAX_NATIVE)) {
+        val count = 1 shl z
+        fun index(world: Double) = floor(world * count).toInt().coerceIn(0, count - 1)
+        val xs = index(viewport.worldX(0f))..index(viewport.worldX(viewport.width))
+        val ys = index(viewport.worldY(0f))..index(viewport.worldY(viewport.height))
+        if (tiles.size + xs.count() * ys.count() > limit) break
+        for (x in xs) for (y in ys) tiles += GeoTile(z, x, y)
+    }
+    return tiles
+}
+
 /** Una tesela en la pantalla: cuál es, y dónde y con qué lado se pinta. */
 data class GeoTilePlace(val tile: GeoTile, val left: Float, val top: Float, val size: Float)
 
