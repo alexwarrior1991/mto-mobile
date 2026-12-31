@@ -1,9 +1,13 @@
 package com.alejandro.mtomobile.feature.infrastructure
 
+import android.Manifest
 import android.content.ActivityNotFoundException
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.text.format.DateUtils
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -90,6 +94,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.alejandro.mtomobile.core.database.InfraSummary
@@ -109,11 +114,22 @@ private val MAP_BACKGROUND = Color(0xFFF4F7F5)
 private val MAP_DOTS = Color(0xFFDBE5DF)
 private val MAP_INK = Color(0xFF14261C)
 private val MAP_MUTED = Color(0xFF5C6B63)
+private val MY_POSITION = Color(0xFF1C7ED6)
+private val LOCATION_PERMISSIONS = arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)
 
 @Composable
 fun InfraMapScreen(onBack: () -> Unit, onOpen: OpenInfra, viewModel: GeoMapViewModel = hiltViewModel()) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val tiles = remember(viewModel) { viewModel.tiles.takeIf { it.enabled }?.let { GeoTiles(it.attribution, it::cached, it::load) } }
+    // «Mi posición» pide el permiso la primera vez que se toca, no al entrar.
+    val context = LocalContext.current
+    val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { granted ->
+        if (granted.values.any { it }) viewModel.onLocate() else viewModel.onLocationDenied()
+    }
+    val locate = {
+        if (LOCATION_PERMISSIONS.any { ContextCompat.checkSelfPermission(context, it) == PackageManager.PERMISSION_GRANTED }) viewModel.onLocate()
+        else permission.launch(LOCATION_PERMISSIONS)
+    }
     Scaffold(
         topBar = {
             MtoTopBar(stringResource(R.string.infra_map_title), stringResource(R.string.infra_back), onBack) {
@@ -125,12 +141,13 @@ fun InfraMapScreen(onBack: () -> Unit, onOpen: OpenInfra, viewModel: GeoMapViewM
     ) { padding ->
         GeoMapContent(
             state, tiles, viewModel::onPackage, viewModel::onTracks, viewModel::onColorBy, viewModel::onAccessPoints, viewModel::onRefresh, onOpen, Modifier.padding(padding),
+            onLocate = locate, onDownload = viewModel::onDownload, onSaveArea = viewModel::onSaveArea,
         )
     }
 }
 
 /** Qué encuadrar: cada petición lleva su número, para que pedir lo mismo otra vez vuelva a encuadrar. */
-private data class Frame(val id: Int, val bounds: GeoBounds?, val focus: GeoPoint? = null)
+private data class Frame(val id: Int, val bounds: GeoBounds?, val focus: GeoPoint? = null, val raised: Boolean = true)
 
 @Composable
 internal fun GeoMapContent(
@@ -143,6 +160,9 @@ internal fun GeoMapContent(
     onRefresh: () -> Unit = {},
     onOpen: OpenInfra = { _, _ -> },
     modifier: Modifier = Modifier,
+    onLocate: () -> Unit = {},
+    onDownload: (Long) -> Unit = {},
+    onSaveArea: (List<GeoTile>) -> Unit = {},
 ) {
     Column(modifier.fillMaxSize()) {
         if (state.loading) return@Column
@@ -185,6 +205,13 @@ internal fun GeoMapContent(
             frame = Frame(frame.id + 1, null, found.point)
         }
 
+        // «Mi posición»: el mapa va a ella cada vez que se pide, en cuanto se sabe dónde está el teléfono.
+        var locateRequests by remember { mutableIntStateOf(0) }
+        val position = state.position
+        LaunchedEffect(locateRequests, position != null) {
+            if (locateRequests > 0 && position != null) frame = Frame(frame.id + 1, null, position, raised = false)
+        }
+
         BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
             val wide = maxWidth >= WIDE
             val map: @Composable (Modifier) -> Unit = { place ->
@@ -195,10 +222,17 @@ internal fun GeoMapContent(
                         onAccessPoint = { accessPoint = it.id; selected = null; markId = null },
                         onMark = { markId = it.id; selected = null; accessPoint = null },
                         onFit = { frame = Frame(frame.id + 1, model.bounds) },
+                        device = MapDevice(state.locating, position, state.locationDenied, state.tileSave),
+                        onLocate = { locateRequests++; onLocate() },
+                        onSaveArea = onSaveArea,
                     )
                     when {
                         mark != null -> MarkCard(mark, onClose = { markId = null }, modifier = Modifier.align(Alignment.BottomCenter))
-                        pole != null -> PoleCard(pole, model.colorBy, onOpen = { onOpen(InfraKind.PROFILES, pole.id) }, onClose = { selected = null }, modifier = Modifier.align(Alignment.BottomCenter))
+                        pole != null -> PoleCard(
+                            pole, model.colorBy, download = pole.packageId?.let { state.downloads[it] ?: PackageDownload() },
+                            onOpen = { onOpen(InfraKind.PROFILES, pole.id) }, onDownload = { pole.packageId?.let(onDownload) },
+                            onClose = { selected = null }, modifier = Modifier.align(Alignment.BottomCenter),
+                        )
                         access != null -> AccessPointCard(access, onOpen = { onOpen(InfraKind.ACCESS_POINTS, access.id) }, onClose = { accessPoint = null }, modifier = Modifier.align(Alignment.BottomCenter))
                         // La de mantenimiento es larga: en un teléfono empieza plegada, para no tapar el mapa.
                         else -> Legend(model.colorBy, state.showAccessPoints && model.accessPoints.isNotEmpty(), startOpen = wide || model.colorBy != GeoColorBy.MAINTENANCE, Modifier.align(Alignment.BottomStart))
@@ -383,6 +417,9 @@ private fun GeoMapView(
     onAccessPoint: (GeoAccessPoint) -> Unit,
     onMark: (GeoMark) -> Unit,
     onFit: () -> Unit,
+    device: MapDevice = MapDevice(),
+    onLocate: () -> Unit = {},
+    onSaveArea: (List<GeoTile>) -> Unit = {},
 ) {
     val density = LocalDensity.current
     val tileSize = with(density) { 256.dp.toPx() }
@@ -401,9 +438,9 @@ private fun GeoMapView(
         if (size.width <= 0 || size.height <= 0) return@LaunchedEffect
         if (focus != null) {
             // Un poste buscado: al centro, y tan cerca como para verlo con su código.
-            // Y en el tercio de arriba: abajo va la tarjeta con sus datos, que lo taparía.
-            val centred = GeoCamera(focus.x, focus.y, maxOf(camera.zoom, GeoZoom.POLE_FOCUS))
-            camera = GeoViewport(centred, size.width.toFloat(), size.height.toFloat(), tileSize).panned(0f, -size.height * FOCUS_RAISE)
+            // Y en el tercio de arriba: abajo va la tarjeta con sus datos, que lo taparía. La posición propia, al centro.
+            val centred = GeoCamera(focus.x, focus.y, maxOf(camera.zoom, if (frame.raised) GeoZoom.POLE_FOCUS else GeoZoom.LARGE_POLES))
+            camera = if (frame.raised) GeoViewport(centred, size.width.toFloat(), size.height.toFloat(), tileSize).panned(0f, -size.height * FOCUS_RAISE) else centred
         } else if (bounds != null) {
             camera = fitCamera(bounds, size.width.toFloat(), size.height.toFloat(), tileSize, with(density) { FIT_PADDING.toPx() })
         }
@@ -450,6 +487,33 @@ private fun GeoMapView(
             if (showAccessPoints) drawAccessPoints(model, viewport)
             drawPoles(model, viewport, selected, measurer)
             drawMarks(model, viewport, measurer)
+            device.position?.let { drawPosition(it, viewport) }
+        }
+
+        // Lo del teléfono: dónde estoy y guardar el fondo de lo que se ve, para verlo sin cobertura.
+        Surface(Modifier.align(Alignment.BottomEnd).padding(8.dp), shape = RoundedCornerShape(10.dp), shadowElevation = 3.dp) {
+            Column(horizontalAlignment = Alignment.End) {
+                TextButton(onClick = onLocate) { Text(stringResource(R.string.infra_map_my_position)) }
+                val status = when {
+                    device.denied -> stringResource(R.string.infra_map_position_denied)
+                    device.locating && device.position == null -> stringResource(R.string.infra_map_position_searching)
+                    else -> null
+                }
+                status?.let { Text(it, Modifier.padding(horizontal = 12.dp).padding(bottom = 6.dp).widthIn(max = 170.dp), style = MaterialTheme.typography.labelSmall, color = if (device.denied) MaterialTheme.colorScheme.error else MAP_MUTED) }
+                if (tiles != null) {
+                    val save = device.tileSave
+                    TextButton(onClick = { onSaveArea(tilesToSave(viewport)) }, enabled = save?.running != true && size.width > 0) { Text(stringResource(R.string.infra_map_save_area)) }
+                    save?.let {
+                        val kept = it.kept
+                        val text = when {
+                            kept == null -> stringResource(R.string.infra_map_save_progress, it.done, it.total)
+                            kept >= it.total -> stringResource(R.string.infra_map_save_done, kept)
+                            else -> stringResource(R.string.infra_map_save_partial, kept, it.total)
+                        }
+                        Text(text, Modifier.padding(horizontal = 12.dp).padding(bottom = 6.dp).widthIn(max = 170.dp), style = MaterialTheme.typography.labelSmall, color = if (kept != null && kept < it.total) MaterialTheme.colorScheme.error else MAP_MUTED)
+                    }
+                }
+            }
         }
 
         Surface(Modifier.align(Alignment.TopEnd).padding(8.dp), shape = RoundedCornerShape(10.dp), shadowElevation = 3.dp) {
@@ -470,6 +534,17 @@ private fun GeoMapView(
             }
         }
     }
+}
+
+/** Lo que el teléfono aporta al mapa: su posición, si se ha pedido, y cómo va el guardado del fondo. */
+internal data class MapDevice(val locating: Boolean = false, val position: GeoPoint? = null, val denied: Boolean = false, val tileSave: GeoTileSave? = null)
+
+/** Dónde está el teléfono: un punto azul con su halo, que no se confunde con ningún poste. */
+private fun DrawScope.drawPosition(position: GeoPoint, viewport: GeoViewport) {
+    val at = Offset(viewport.screenX(position.x), viewport.screenY(position.y))
+    drawCircle(MY_POSITION.copy(alpha = 0.18f), 18.dp.toPx(), at)
+    drawCircle(Color.White, 8.dp.toPx(), at)
+    drawCircle(MY_POSITION, 6.dp.toPx(), at)
 }
 
 /** Sin teselas: un fondo liso con su trama de puntos. Nada se pide fuera. */
@@ -675,8 +750,29 @@ private fun LegendMark(label: String, draw: DrawScope.() -> Unit) {
 /** Un poste tocado: sus datos y su ficha, la de siempre. Todo es texto, tal cual llegó. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun PoleCard(pole: GeoPole, colorBy: GeoColorBy, onOpen: () -> Unit, onClose: () -> Unit, modifier: Modifier = Modifier) {
-    DetailCard(stringResource(R.string.infra_map_pole, pole.code), stringResource(R.string.infra_map_open_sheet), onOpen, onClose, modifier, directions = pole.point to pole.code) {
+private fun PoleCard(
+    pole: GeoPole, colorBy: GeoColorBy, onOpen: () -> Unit, onClose: () -> Unit, modifier: Modifier = Modifier,
+    download: PackageDownload? = null, onDownload: () -> Unit = {},
+) {
+    // La ficha lee del dispositivo: si el paquete del poste no está descargado, se ofrece descargarlo aquí mismo.
+    val packageName = pole.packageName ?: pole.packageId?.let { "#$it" }.orEmpty()
+    val missing = download != null && !download.downloaded
+    val progress = download?.progress
+    val note = when {
+        !missing -> null
+        progress != null && progress.total > 0 -> stringResource(R.string.infra_download_progress, packageName, progress.loaded, progress.total)
+        download?.busy == true -> stringResource(R.string.infra_download_waiting, packageName)
+        else -> stringResource(R.string.infra_map_sheet_needs_package, packageName)
+    }
+    DetailCard(
+        stringResource(R.string.infra_map_pole, pole.code),
+        when {
+            !missing -> stringResource(R.string.infra_map_open_sheet)
+            download?.busy == true -> null
+            else -> stringResource(R.string.infra_download, packageName)
+        },
+        if (missing) onDownload else onOpen, onClose, modifier, directions = pole.point to pole.code, note = note,
+    ) {
         Datum(stringResource(R.string.infra_map_field_kp), formatKp(pole.kp).ifEmpty { null })
         Datum(stringResource(R.string.infra_map_field_track), pole.trackName)
         Datum(stringResource(R.string.infra_map_field_package), pole.packageName ?: pole.packageId?.let { "#$it" })
@@ -760,7 +856,7 @@ private fun MarkCard(mark: GeoMark, onClose: () -> Unit, modifier: Modifier = Mo
 @Composable
 private fun DetailCard(
     title: String, openLabel: String?, onOpen: () -> Unit, onClose: () -> Unit, modifier: Modifier,
-    directions: Pair<GeoPoint, String>? = null, data: @Composable () -> Unit,
+    directions: Pair<GeoPoint, String>? = null, note: String? = null, data: @Composable () -> Unit,
 ) {
     val context = LocalContext.current
     var noMaps by remember(title) { mutableStateOf(false) }
@@ -772,6 +868,7 @@ private fun DetailCard(
             }
             FlowRow(horizontalArrangement = Arrangement.spacedBy(18.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) { data() }
             Spacer(Modifier.height(6.dp))
+            note?.let { Text(it, Modifier.padding(bottom = 4.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (openLabel != null) Button(onClick = onOpen) { Text(openLabel) }
                 if (directions != null) {

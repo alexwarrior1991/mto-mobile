@@ -598,6 +598,37 @@ class InfrastructureLayerTest {
     }
 
     @Test
+    fun theBackgroundOfWhatIsSeenIsSavedOnTheDeviceAndSeenWithoutCoverage() = runBlocking {
+        // Lo que se ve y lo que se verá al acercarse, zoom a zoom; el zoom que haría pasar del tope no entra.
+        val viewport = GeoViewport(GeoCamera(0.5, 0.5, 12.3), 512f, 512f, 256f)
+        val area = tilesToSave(viewport)
+        assertEquals(setOf(12, 13, 14, 15), area.map { it.z }.toSet())
+        assertTrue(area.containsAll(visibleTiles(viewport).map { it.tile }))
+        assertEquals(area.size, area.toSet().size)
+        assertTrue(tilesToSave(viewport, limit = 40).all { it.z <= 13 })
+        assertTrue(tilesToSave(viewport, limit = 1).isEmpty())
+
+        // Se piden a su servidor con su propio cliente: se dice quién es, y el token de la API no va nunca.
+        val loader = GeoTileLoader(ApplicationProvider.getApplicationContext(), GeoMapConfig(server.url("/tiles/").toString() + "{z}/{x}/{y}.png", "(c) Tiles"), Dispatchers.Unconfined)
+        val two = listOf(GeoTile(12, 2048, 2048), GeoTile(12, 2049, 2048))
+        val progress = CopyOnWriteArrayList<Int>()
+        assertEquals(2, loader.save(two) { progress += it })
+        assertEquals(listOf(1, 2), progress.sorted())
+        assertEquals(setOf("/tiles/12/2048/2048.png", "/tiles/12/2049/2048.png"), service.tiles.map { it.first }.toSet())
+        assertTrue(service.tiles.all { it.second == "mto-mobile" && it.third == null })
+        assertTrue(two.all { loader.savedFile(it).isFile && loader.savedFile(it).readText() == "tile" })
+
+        // Lo ya guardado no se vuelve a pedir; lo que el servidor no da no cuenta como guardado, y no rompe nada.
+        service.tiles.clear()
+        service.failing = "/tiles/12/2050/2048.png"
+        assertEquals(2, loader.save(two + GeoTile(12, 2050, 2048)))
+        assertTrue(service.tiles.isEmpty())
+        assertFalse(loader.savedFile(GeoTile(12, 2050, 2048)).exists())
+        // Sin URL de teselas no se guarda ni se pide nada.
+        assertEquals(0, GeoTileLoader(ApplicationProvider.getApplicationContext(), GeoMapConfig(), Dispatchers.Unconfined).save(two))
+    }
+
+    @Test
     fun theMapIsAskedForItsSelectionKeptOnTheDeviceAndAFailureSaysWhy() = runBlocking {
         val maps = geoRepository()
         val selection = GeoSelection(packageId = 1, trackIds = setOf(101, 100))
@@ -727,8 +758,16 @@ class InfrastructureLayerTest {
         val paths = CopyOnWriteArrayList<String>()
         @Volatile var failingStatus = 503
 
+        /** Las teselas pedidas: su ruta, quién dice ser quien las pide y su `Authorization`. */
+        val tiles = CopyOnWriteArrayList<Triple<String, String?, String?>>()
+
         override fun dispatch(request: RecordedRequest): MockResponse {
             val path = request.url.encodedPath
+            if (path.startsWith("/tiles/")) {
+                if (path == failing) return MockResponse.Builder().code(503).build()
+                tiles += Triple(path, request.headers["User-Agent"], request.headers["Authorization"])
+                return MockResponse.Builder().code(200).addHeader("Content-Type", "image/png").body("tile").build()
+            }
             if (path.endsWith("/map")) {
                 if (path == failing) return json(failingStatus, """{"status":$failingStatus,"errorCode":"SCP-403","message":"Queda fuera de tu ambito","correlationId":"ref-1"}""")
                 paths += path + (request.url.encodedQuery?.let { "?$it" } ?: "")

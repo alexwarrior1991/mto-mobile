@@ -1,6 +1,12 @@
 package com.alejandro.mtomobile.feature.infrastructure
 
+import android.annotation.SuppressLint
 import android.content.Context
+import android.location.Location
+import android.location.LocationListener
+import android.location.LocationManager
+import android.os.Bundle
+import android.os.Looper
 import android.graphics.BitmapFactory
 import android.util.LruCache
 import androidx.compose.ui.graphics.ImageBitmap
@@ -29,7 +35,10 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -51,6 +60,7 @@ import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import okhttp3.Cache
+import okhttp3.CacheControl
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import retrofit2.Retrofit
@@ -226,25 +236,76 @@ class GeoTileLoader @Inject constructor(
     }
     private val memory = LruCache<GeoTile, ImageBitmap>(MEMORY_TILES)
 
+    /** Lo guardado a propósito («Guardar fondo»): ficheros que la caché no desaloja, para verlos sin cobertura. */
+    private val saved = File(context.filesDir, "map-tiles")
+
     fun cached(tile: GeoTile): ImageBitmap? = memory.get(tile)
 
-    /** La tesela, o nada si no llega: el mapa se dibuja igual sin ella. */
+    internal fun savedFile(tile: GeoTile): File = File(saved, "${tile.z}/${tile.x}/${tile.y}")
+
+    /** La tesela, o nada si no llega: el mapa se dibuja igual sin ella. Primero lo guardado, después la red. */
     suspend fun load(tile: GeoTile): ImageBitmap? {
-        val url = template?.let(tile::url) ?: return null
+        if (template == null) return null
         memory.get(tile)?.let { return it }
         return withContext(ioDispatcher) {
+            val bytes = savedFile(tile).takeIf { it.isFile }?.let { runCatching { it.readBytes() }.getOrNull() } ?: fetch(tile)
             try {
-                client.newCall(Request.Builder().url(url).header("User-Agent", USER_AGENT).build()).execute().use { response ->
-                    if (!response.isSuccessful) return@use null
-                    val bytes = response.body.bytes()
-                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()?.also { memory.put(tile, it) }
-                }
-            } catch (_: IOException) {
-                null
+                bytes?.let { BitmapFactory.decodeByteArray(it, 0, it.size) }?.asImageBitmap()?.also { memory.put(tile, it) }
             } catch (_: IllegalArgumentException) {
                 null
             }
         }
+    }
+
+    /**
+     * Guarda esas teselas en el dispositivo, [PARALLEL_SAVES] a la vez, y dice por dónde va. Devuelve cuántas quedan
+     * guardadas (las que ya lo estaban cuentan). Lo guardado de más se va por lo más viejo ([MAX_SAVED]).
+     */
+    suspend fun save(tiles: List<GeoTile>, onProgress: (Int) -> Unit = {}): Int = withContext(ioDispatcher) {
+        if (template == null) return@withContext 0
+        val turn = Semaphore(PARALLEL_SAVES)
+        val done = java.util.concurrent.atomic.AtomicInteger()
+        val kept = java.util.concurrent.atomic.AtomicInteger()
+        coroutineScope {
+            tiles.forEach { tile ->
+                launch {
+                    turn.withPermit {
+                        val file = savedFile(tile)
+                        val there = file.isFile || fetch(tile)?.let { bytes ->
+                            runCatching {
+                                file.parentFile?.mkdirs()
+                                // Entera o nada: una tesela a medias no se pintaría nunca.
+                                val part = File(file.path + ".part")
+                                part.writeBytes(bytes)
+                                part.renameTo(file)
+                            }.getOrDefault(false)
+                        } == true
+                        if (there) kept.incrementAndGet()
+                        onProgress(done.incrementAndGet())
+                    }
+                }
+            }
+        }
+        trim()
+        kept.get()
+    }
+
+    /** Los bytes de una tesela: de la red y, si no llega, lo que quede de ella en la caché aunque haya caducado. */
+    private fun fetch(tile: GeoTile): ByteArray? {
+        val request = Request.Builder().url(template?.let(tile::url) ?: return null).header("User-Agent", USER_AGENT).build()
+        fun bytes(request: Request): ByteArray? = try {
+            client.newCall(request).execute().use { response -> if (response.isSuccessful) response.body.bytes() else null }
+        } catch (_: IOException) {
+            null
+        } catch (_: IllegalArgumentException) {
+            null
+        }
+        return bytes(request) ?: bytes(request.newBuilder().cacheControl(CacheControl.FORCE_CACHE).build())
+    }
+
+    private fun trim() {
+        val files = saved.walkTopDown().filter { it.isFile }.toList()
+        if (files.size > MAX_SAVED) files.sortedBy { it.lastModified() }.take(files.size - MAX_SAVED).forEach { it.delete() }
     }
 
     private companion object {
@@ -252,6 +313,49 @@ class GeoTileLoader @Inject constructor(
         const val MEMORY_TILES = 96
         const val TIMEOUT_SECONDS = 15L
         const val USER_AGENT = "mto-mobile"
+        const val PARALLEL_SAVES = 2
+        const val MAX_SAVED = 6000
+    }
+}
+
+/** Dónde está el teléfono. Solo se pregunta mientras alguien mira; no sale del dispositivo. */
+interface GeoLocator {
+    fun positions(): Flow<GeoPoint>
+}
+
+/**
+ * La ubicación del sistema (`LocationManager`, sin servicios de terceros): el GPS y la red, lo que esté encendido.
+ * Quien lo llama ya tiene el permiso; sin él, o sin ningún proveedor, no da nada.
+ */
+@Singleton
+class AndroidGeoLocator @Inject constructor(@param:ApplicationContext private val context: Context) : GeoLocator {
+    @SuppressLint("MissingPermission")
+    override fun positions(): Flow<GeoPoint> = callbackFlow {
+        val manager = context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager
+        val listener = object : LocationListener {
+            override fun onLocationChanged(location: Location) {
+                trySend(GeoPoint(location.latitude, location.longitude))
+            }
+            @Deprecated("Lo pide el sistema antes de Android 11") override fun onStatusChanged(provider: String?, status: Int, extras: Bundle?) = Unit
+            override fun onProviderEnabled(provider: String) = Unit
+            override fun onProviderDisabled(provider: String) = Unit
+        }
+        try {
+            listOf(LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER)
+                .filter { provider -> manager?.allProviders?.contains(provider) == true && manager.isProviderEnabled(provider) }
+                .forEach { provider ->
+                    manager?.getLastKnownLocation(provider)?.let { trySend(GeoPoint(it.latitude, it.longitude)) }
+                    manager?.requestLocationUpdates(provider, UPDATE_MS, UPDATE_METRES, listener, Looper.getMainLooper())
+                }
+        } catch (_: SecurityException) {
+            // Sin permiso no hay posición: el flujo se queda sin dar nada.
+        }
+        awaitClose { manager?.removeUpdates(listener) }
+    }
+
+    private companion object {
+        const val UPDATE_MS = 2_000L
+        const val UPDATE_METRES = 2f
     }
 }
 
@@ -261,6 +365,9 @@ object GeoMapModule {
     @Provides
     @Singleton
     fun geoMapApi(retrofit: Retrofit): GeoMapApi = retrofit.create(GeoMapApi::class.java)
+
+    @Provides
+    fun geoLocator(locator: AndroidGeoLocator): GeoLocator = locator
 }
 
 // ---- la pantalla
@@ -286,14 +393,29 @@ data class GeoMapUiState(
     val fetchedAt: Long? = null,
     /** Lo que se dibuja; `null` mientras no ha llegado nunca nada de esta selección. */
     val model: GeoMapModel? = null,
+    /** Se ha pedido «Mi posición»; [position], dónde está el teléfono cuando ya se sabe. */
+    val locating: Boolean = false,
+    val position: GeoPoint? = null,
+    /** Se pidió la posición y la persona no dio el permiso. */
+    val locationDenied: Boolean = false,
+    /** Cómo está cada paquete en el dispositivo: la ficha de un poste necesita el suyo. */
+    val downloads: Map<Long, PackageDownload> = emptyMap(),
+    /** Por dónde va «Guardar fondo», o cómo acabó. */
+    val tileSave: GeoTileSave? = null,
 )
+
+/** Guardar el fondo de lo que se ve: cuántas teselas van de cuántas y, al acabar, cuántas han quedado guardadas. */
+data class GeoTileSave(val done: Int, val total: Int, val kept: Int? = null) {
+    val running: Boolean get() = kept == null
+}
 
 @OptIn(ExperimentalCoroutinesApi::class)
 @HiltViewModel
 class GeoMapViewModel @Inject constructor(
     private val repository: GeoMapRepository,
-    infrastructure: InfrastructureRepository,
+    private val infrastructure: InfrastructureRepository,
     val tiles: GeoTileLoader,
+    private val locator: GeoLocator,
     savedStateHandle: SavedStateHandle,
     @param:Dispatcher(MtoDispatcher.DEFAULT) defaultDispatcher: CoroutineDispatcher,
 ) : ViewModel() {
@@ -333,7 +455,16 @@ class GeoMapViewModel @Inject constructor(
             }
         }.flowOn(defaultDispatcher)
 
-    val uiState: StateFlow<GeoMapUiState> = combine(
+    private data class Device(val locating: Boolean = false, val denied: Boolean = false, val tileSave: GeoTileSave? = null)
+
+    private val device = MutableStateFlow(Device())
+    private var saveJob: Job? = null
+
+    /** La posición solo se pregunta mientras se ha pedido y alguien mira la pantalla. */
+    private val position: Flow<GeoPoint?> = device.map { it.locating }.distinctUntilChanged()
+        .flatMapLatest { locating -> if (locating) locator.positions().map<GeoPoint, GeoPoint?> { it }.onStart { emit(null) } else flowOf(null) }
+
+    private val map: Flow<GeoMapUiState> = combine(
         combine(infrastructure.allowed, repository.progressAllowed, repository.maintenanceAllowed, ::Triple),
         combine(infrastructure.byKind(InfraKind.PACKAGES), infrastructure.byKind(InfraKind.TRACKS), ::Pair),
         controls, fetch, model,
@@ -351,7 +482,29 @@ class GeoMapViewModel @Inject constructor(
             showAccessPoints = controls.showAccessPoints, refreshing = fetch.refreshing, failure = fetch.failure,
             fetchedAt = stored?.fetchedAt, model = model,
         )
+    }
+
+    val uiState: StateFlow<GeoMapUiState> = combine(map, device, position, infrastructure.downloads) { map, device, position, downloads ->
+        map.copy(locating = device.locating, position = position, locationDenied = device.denied, downloads = downloads, tileSave = device.tileSave)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), GeoMapUiState())
+
+    /** «Mi posición», ya con el permiso dado. */
+    fun onLocate() = device.update { it.copy(locating = true, denied = false) }
+
+    fun onLocationDenied() = device.update { it.copy(locating = false, denied = true) }
+
+    /** La ficha de un poste lee del dispositivo: se descarga su paquete, en el ámbito de la aplicación. */
+    fun onDownload(packageId: Long) = infrastructure.download(packageId)
+
+    /** Guarda en el dispositivo el fondo de lo que se ve, para verlo sin cobertura. Una a la vez. */
+    fun onSaveArea(area: List<GeoTile>) {
+        if (area.isEmpty() || saveJob?.isActive == true) return
+        device.update { it.copy(tileSave = GeoTileSave(0, area.size)) }
+        saveJob = viewModelScope.launch {
+            val kept = tiles.save(area) { done -> device.update { it.copy(tileSave = GeoTileSave(done, area.size)) } }
+            device.update { it.copy(tileSave = GeoTileSave(area.size, area.size, kept)) }
+        }
+    }
 
     init {
         onRefresh()
