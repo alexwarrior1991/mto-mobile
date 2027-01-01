@@ -320,6 +320,36 @@ tres siguientes, 600 teselas como mucho por vez), así que esa zona se ve despu�
 OpenStreetMap es para pruebas y uso ligero: para la obra, un proveedor propio o contratado, que se cambia con la misma
 propiedad.
 
+### 9. Los streams del corte en vivo
+
+El corte habla con `mto-field` por gRPC, sin pasar por el gateway. Para ver sus streams hace falta un turno de
+mantenimiento **en curso**, el dispositivo dentro de su corte y alguien que mande órdenes.
+
+1. La plataforma levantada con `--profile all` (paso 2) trae `mto-field` en el 9094. En un móvil de verdad, además
+   de lo del gateway, `adb reverse tcp:9094 tcp:9094` y `mto.fieldHost=localhost` (paso 5, «En un móvil de
+   verdad»); en el emulador vale lo que viene por defecto.
+2. Desde `mto-frontend` o `mto-backoffice`, un turno con su jefe y al menos 2 linemen, **iniciado**: sin dotación
+   no se inicia.
+3. En el móvil, con `equipo.supervisor` (contraseña `local`): el turno, «Corte en vivo», «Abrir el corte» y
+   «Entrar en el corte». Lleva `field-supervise` y `field-team`, así que un solo dispositivo abre el corte y entra
+   en él. `campo.responsable` y `campo.tecnico1` no valen aquí: no ven los turnos.
+
+Qué probar, stream por stream:
+
+| Stream | Cómo provocarlo | Qué se ve |
+|---|---|---|
+| `TeamChannel` (bidireccional, toda la noche) | Dentro del corte, desde «Responsable del corte»: un mensaje y un desalojo | «Conectado con el responsable»; la orden llega, también con la pantalla apagada, y se acusa con «Recibido» |
+| La reconexión | Modo avión unos segundos con el corte abierto; mientras, otra orden desde fuera (abajo); quitar el modo avión | «Sin conexión · reintentando» y, al volver, la orden pendiente llega una sola vez |
+| `SyncBufferedEvents` (lo atrasado) | En modo avión, iniciar y completar una tarea del turno dentro del corte | «N sin enviar»; al volver la red sube en orden y la tarea queda completada en mantenimiento |
+| `WatchPossessionBoard` (el tablero) | En «Responsable del corte», con otro dispositivo en el corte: escribir su KP, cortarle la red | El equipo pasa de conectado a desconectado, con su KP, y en cada desalojo quién falta por acusarlo |
+
+Con un solo móvil, las órdenes que tienen que salir mientras él está sin red se mandan desde tu máquina con
+`grpcurl` contra `localhost:9094`: `docs/grpc/field-api.md` de `mto-field` trae cómo sacar el token y cada llamada
+(`IssueCommand`, `WatchPossessionBoard`...). Con dos dispositivos (el móvil y el emulador, por ejemplo) es más
+cómodo: uno de responsable y otro con un usuario de la dotación del turno.
+
+Si no conecta: Logcat filtrado por `com.alejandro.mtomobile`, y los logs del contenedor de `mto-field`.
+
 ### Configuración
 
 La configuración del entorno son propiedades de Gradle (en la línea de comandos o en `~/.gradle/gradle.properties`):
